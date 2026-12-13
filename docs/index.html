@@ -49,11 +49,18 @@
         <button type="button" id="import-json-btn" class="studio-chip" data-i18n="importJsonBtn">导入 stars-data.json</button>
       </div>
 
+      <div id="recent-cache-row" class="studio-presets studio-recent-row studio-hidden">
+        <span class="studio-preset-label" data-i18n="recentCacheLabel">本地缓存切换：</span>
+        <div id="recent-cache-chips" class="studio-cache-chips"></div>
+        <button type="button" id="clear-cache-btn" class="studio-chip studio-chip-subtle" data-i18n="clearCacheBtn">清空缓存</button>
+      </div>
+
       <div id="status-banner" class="studio-banner studio-hidden">
         <span id="status-text"></span>
         <div id="status-actions" class="studio-inline-row studio-hidden">
           <button type="button" id="pause-trends-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="pauseTrendsBtn">暂停队列</button>
           <button type="button" id="load-trends-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="loadTrendsBtn">继续队列</button>
+          <button type="button" id="refresh-url-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="refreshUrlBtn">刷新列表</button>
         </div>
       </div>
     </section>

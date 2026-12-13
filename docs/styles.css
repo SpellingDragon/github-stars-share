@@ -215,6 +215,31 @@ body {
   background: var(--studio-accent-soft);
 }
 
+.studio-chip.is-active {
+  border-color: var(--studio-accent);
+  background: var(--studio-accent-soft);
+  color: var(--studio-accent);
+  font-weight: 650;
+}
+
+.studio-recent-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--studio-border);
+}
+
+.studio-cache-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.studio-chip-subtle {
+  color: var(--studio-muted);
+  background: transparent;
+}
+
 .studio-settings {
   margin-top: 14px;
   border-top: 1px solid var(--studio-border);
