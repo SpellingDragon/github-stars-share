@@ -1,0 +1,13 @@
+{
+  "name": "github-stars-share",
+  "version": "1.0.0",
+  "description": "Extract GitHub Stars Lists and render social share cards with QR codes, plus a static web generator.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "render": "node renderer.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
