@@ -149,8 +149,52 @@ export function computeLanguageStats(lists, topN = 6) {
   return top;
 }
 
+function recentWindowSpec(sortBy = "recent30d", listSort = "stars") {
+  const use7d =
+    sortBy === "recent7d" ||
+    (sortBy !== "recent30d" && sortBy !== "recent7d" && listSort === "recent7d");
+  return use7d ? { label: "7d", field: "recentStars7d" } : { label: "30d", field: "recentStars30d" };
+}
+
+function getRepoRecent(repo, field) {
+  const val = repo?.[field];
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return Math.max(0, Math.trunc(val));
+  }
+  return null;
+}
+
+function listRecentTotal(lst, field) {
+  let sum = 0;
+  let hasData = false;
+  for (const r of lst?.repos || []) {
+    const val = getRepoRecent(r, field);
+    if (val !== null) {
+      sum += val;
+      hasData = true;
+    }
+  }
+  return hasData ? sum : null;
+}
+
 export function sortLists(lists, listSort = "stars") {
   const copy = [...lists];
+  if (listSort === "recent30d" || listSort === "recent7d") {
+    const field = listSort === "recent7d" ? "recentStars7d" : "recentStars30d";
+    return copy.sort((a, b) => {
+      const ra = listRecentTotal(a, field);
+      const rb = listRecentTotal(b, field);
+      const ha = ra !== null ? 0 : 1;
+      const hb = rb !== null ? 0 : 1;
+      if (ha !== hb) return ha - hb;
+      if ((rb || 0) !== (ra || 0)) return (rb || 0) - (ra || 0);
+      return (
+        Number(b.totalStars || 0) - Number(a.totalStars || 0) ||
+        Number(b.repoCount || 0) - Number(a.repoCount || 0) ||
+        a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+      );
+    });
+  }
   if (listSort === "stars") {
     return copy.sort(
       (a, b) =>
@@ -173,8 +217,23 @@ export function sortLists(lists, listSort = "stars") {
   return copy;
 }
 
-export function sortRepos(repos, sortBy = "stars") {
+export function sortRepos(repos, sortBy = "recent30d") {
   const copy = [...repos];
+  if (sortBy === "recent30d" || sortBy === "recent7d") {
+    const field = sortBy === "recent7d" ? "recentStars7d" : "recentStars30d";
+    return copy.sort((a, b) => {
+      const va = getRepoRecent(a, field);
+      const vb = getRepoRecent(b, field);
+      const ha = va !== null ? 0 : 1;
+      const hb = vb !== null ? 0 : 1;
+      if (ha !== hb) return ha - hb;
+      if ((vb || 0) !== (va || 0)) return (vb || 0) - (va || 0);
+      return (
+        Number(b.stargazerCount || 0) - Number(a.stargazerCount || 0) ||
+        a.nameWithOwner.toLowerCase().localeCompare(b.nameWithOwner.toLowerCase())
+      );
+    });
+  }
   if (sortBy === "stars") {
     return copy.sort(
       (a, b) =>
@@ -222,6 +281,9 @@ function baseThemeCss(theme, rootSel) {
         --pill-bg: #21262d;
         --pill-border: #30363d;
         --star-color: #e3b341;
+        --delta-color: #3fb950;
+        --delta-bg: rgba(46, 160, 67, 0.16);
+        --delta-border: rgba(63, 185, 80, 0.28);
         --link-color: #58a6ff;
         --qr-card-bg: #161b22;
         --qr-card-border: #30363d;
@@ -243,6 +305,9 @@ function baseThemeCss(theme, rootSel) {
         --pill-bg: #f1f5f9;
         --pill-border: #dbe3ec;
         --star-color: #b45309;
+        --delta-color: #1a7f37;
+        --delta-bg: #dafbe1;
+        --delta-border: rgba(26, 127, 55, 0.22);
         --link-color: #0969da;
         --qr-card-bg: #f8fafc;
         --qr-card-border: #d0d7de;
@@ -343,6 +408,11 @@ function baseThemeCss(theme, rootSel) {
       color: var(--text-secondary);
       white-space: nowrap;
     }
+    ${rootSel} .delta-hero-pill {
+      color: var(--delta-color);
+      background: var(--delta-bg);
+      border-color: var(--delta-border);
+    }
     ${rootSel} .lang-dot {
       width: 9px;
       height: 9px;
@@ -366,7 +436,7 @@ function baseThemeCss(theme, rootSel) {
 
 export function buildOverviewFragment(
   data,
-  { theme = "light", maxRepos = 4, sortBy = "stars", qrUrlOverride = "", rootSel = ".share-card-root", lang = "zh" } = {}
+  { theme = "light", maxRepos = 4, sortBy = "recent30d", listSort = "stars", qrUrlOverride = "", rootSel = ".share-card-root", lang = "zh" } = {}
 ) {
   const user = data.user;
   const lists = data.lists;
@@ -378,6 +448,22 @@ export function buildOverviewFragment(
   const uniqueRepos = new Set(lists.flatMap((l) => (l.repos || []).map((r) => r.nameWithOwner)));
   const totalListRepos = uniqueRepos.size || user.totalStarred || 0;
   const dateStr = todayDateStr();
+  const { label: winLabel, field: recentField } = recentWindowSpec(sortBy, listSort);
+  const recentByRepo = new Map();
+  for (const lst of lists) {
+    for (const r of lst.repos || []) {
+      const val = getRepoRecent(r, recentField);
+      if (val !== null && !recentByRepo.has(r.nameWithOwner)) {
+        recentByRepo.set(r.nameWithOwner, val);
+      }
+    }
+  }
+  const hasRecent = recentByRepo.size > 0;
+  let uniqueRecentTotal = 0;
+  for (const val of recentByRepo.values()) uniqueRecentTotal += val;
+  const overviewDeltaPill = hasRecent
+    ? `<span class="pill delta-hero-pill mono">▲ +${formatStars(uniqueRecentTotal)} · ${winLabel}</span>`
+    : "";
 
   const langBarSegments = langStats
     .map((item) => `<span style="width:${item.pct}%;background:${esc(item.color)}"></span>`)
@@ -408,11 +494,16 @@ export function buildOverviewFragment(
           const langDot = r.language
             ? `<span class="lang-dot" style="background:${esc(r.languageColor)}"></span>`
             : `<span class="lang-dot" style="background:#8b949e"></span>`;
+          const delta = getRepoRecent(r, recentField);
+          const deltaHtml =
+            delta !== null && delta > 0
+              ? `<span class="delta-badge mono">+${formatStars(delta)}/${winLabel}</span>`
+              : "";
           return (
             `<div class="repo-row">` +
             `  <div class="repo-top">` +
             `    <div class="repo-name">${langDot}<span class="repo-owner">${esc(owner)}/</span><strong>${esc(repoName)}</strong></div>` +
-            `    <span class="star-badge mono">★ ${formatStars(r.stargazerCount)}</span>` +
+            `    <div class="repo-metrics">${deltaHtml}<span class="star-badge mono">★ ${formatStars(r.stargazerCount)}</span></div>` +
             `  </div>` +
             `  ${descHtml}` +
             `</div>`
@@ -652,6 +743,23 @@ export function buildOverviewFragment(
       color: var(--star-color);
       flex-shrink: 0;
     }
+    ${rootSel} .repo-metrics {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    ${rootSel} .delta-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--delta-color);
+      background: var(--delta-bg);
+      border: 1px solid var(--delta-border);
+      padding: 1px 6px;
+      border-radius: 999px;
+      line-height: 1.35;
+      flex-shrink: 0;
+    }
     ${rootSel} .repo-desc {
       font-size: 11.5px;
       color: var(--text-muted);
@@ -685,6 +793,7 @@ export function buildOverviewFragment(
         <div class="eyebrow-row">
           <span class="eyebrow">GitHub Stars Atlas</span>
           <span class="pill mono">${lists.length} ${overviewListUnit} · ${totalListRepos} ${overviewRepoUnit}</span>
+          ${overviewDeltaPill}
           <span class="pill mono">${dateStr}</span>
         </div>
         <div class="profile-row">
@@ -723,7 +832,7 @@ export function buildListFragment(
   lst,
   index,
   totalLists,
-  { theme = "light", sortBy = "stars", qrUrlOverride = "", rootSel = ".share-card-root", lang = "zh" } = {}
+  { theme = "light", sortBy = "recent30d", qrUrlOverride = "", rootSel = ".share-card-root", lang = "zh" } = {}
 ) {
   const accents = theme === "dark" ? ACCENTS_DARK : ACCENTS_LIGHT;
   const [accentFg, accentBg] = accents[index % accents.length];
@@ -736,6 +845,19 @@ export function buildListFragment(
   const langStats = computeLanguageStats([lst], 4);
   const totalStars = allRepos.reduce((sum, r) => sum + Number(r.stargazerCount || 0), 0);
   const dateStr = todayDateStr();
+  const { label: winLabel, field: recentField } = recentWindowSpec(sortBy);
+  let hasRecent = false;
+  let listRecentTotal = 0;
+  for (const r of allRepos) {
+    const val = getRepoRecent(r, recentField);
+    if (val !== null) {
+      hasRecent = true;
+      listRecentTotal += val;
+    }
+  }
+  const listDeltaPill = hasRecent
+    ? `<span class="pill delta-hero-pill mono">▲ +${formatStars(listRecentTotal)} · ${winLabel}</span>`
+    : "";
 
   const langPills = langStats
     .map(
@@ -762,6 +884,11 @@ export function buildListFragment(
       const topicsWrap = topicsHtml ? `    <div class="topics-row">${topicsHtml}</div>` : "";
       const metaHtml =
         langHtml || topicsWrap ? `  <div class="repo-card-meta">${langHtml}${topicsWrap}</div>` : "";
+      const delta = getRepoRecent(r, recentField);
+      const deltaHtml =
+        delta !== null && delta > 0
+          ? `<span class="delta-pill mono">▲ +${formatStars(delta)} · ${winLabel}</span>`
+          : "";
       return (
         `<article class="repo-card">` +
         `  <div class="repo-card-head">` +
@@ -769,7 +896,7 @@ export function buildListFragment(
         `      <span class="repo-num mono">${String(idxR + 1).padStart(2, "0")}</span>` +
         `      <span class="repo-title"><span class="repo-owner">${esc(owner)}/</span><strong>${esc(repoName)}</strong></span>` +
         `    </div>` +
-        `    <span class="star-pill mono">★ ${formatStars(r.stargazerCount)}</span>` +
+        `    <div class="repo-card-metrics">${deltaHtml}<span class="star-pill mono">★ ${formatStars(r.stargazerCount)}</span></div>` +
         `  </div>` +
         `${descHtml}` +
         `${metaHtml}` +
@@ -920,6 +1047,22 @@ export function buildListFragment(
       border-radius: 999px;
       flex-shrink: 0;
     }
+    ${rootSel} .repo-card-metrics {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    ${rootSel} .delta-pill {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--delta-color);
+      background: var(--delta-bg);
+      border: 1px solid var(--delta-border);
+      padding: 3px 9px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
     ${rootSel} .repo-card-desc {
       font-size: 13.5px;
       color: var(--text-secondary);
@@ -969,6 +1112,7 @@ export function buildListFragment(
           <span class="list-badge mono">${badgeText}</span>
           <span class="pill mono">${lst.repoCount} ${repoUnit}</span>
           <span class="pill mono">Total ★ ${formatStars(totalStars)}</span>
+          ${listDeltaPill}
           <span class="pill mono">${dateStr}</span>
         </div>
         <h1 class="hero-title">${esc(lst.name)}</h1>

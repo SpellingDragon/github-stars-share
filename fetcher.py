@@ -1,9 +1,13 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
 import re
 import subprocess
+import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -203,11 +207,147 @@ def normalize_repo(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def compute_recent_stars_from_history(
+    weeks: Any, now_sec: Optional[int] = None
+) -> Optional[Dict[str, int]]:
+    if not isinstance(weeks, list):
+        return None
+    if not weeks:
+        return {"recentStars7d": 0, "recentStars30d": 0}
+
+    buckets: Dict[int, int] = {}
+    newest_week: Optional[int] = None
+    for entry in weeks:
+        if not isinstance(entry, dict):
+            continue
+        week_ts = entry.get("week")
+        days = entry.get("days")
+        if not isinstance(week_ts, (int, float)) or not isinstance(days, list):
+            continue
+        week_int = int(week_ts)
+        if newest_week is None or week_int > newest_week:
+            newest_week = week_int
+        for idx, val in enumerate(days[:7]):
+            day_start = week_int + idx * 86400
+            if day_start not in buckets:
+                buckets[day_start] = max(0, int(val or 0))
+
+    if not buckets or newest_week is None:
+        return None
+
+    now_ts = int(time.time()) if now_sec is None else int(now_sec)
+    latest_day: Optional[int] = None
+    for ds in sorted(buckets.keys(), reverse=True):
+        if ds <= now_ts or buckets[ds] > 0:
+            latest_day = ds
+            break
+
+    if latest_day is None:
+        return {"recentStars7d": 0, "recentStars30d": 0}
+
+    if newest_week + 7 * 86400 <= now_ts:
+        cutoff_7d = now_ts - 7 * 86400
+        cutoff_30d = now_ts - 30 * 86400
+        hi = now_ts + 86400
+    else:
+        cutoff_7d = latest_day - 6 * 86400
+        cutoff_30d = latest_day - 29 * 86400
+        hi = latest_day
+
+    return {
+        "recentStars7d": sum(cnt for ds, cnt in buckets.items() if cutoff_7d <= ds <= hi),
+        "recentStars30d": sum(cnt for ds, cnt in buckets.items() if cutoff_30d <= ds <= hi),
+    }
+
+
+def fetch_repo_star_history(
+    full_name: str, token: Optional[str] = None
+) -> Dict[str, Any]:
+    parts = [p for p in full_name.split("/") if p]
+    if len(parts) != 2:
+        return {"metrics": None, "rate_limited": False}
+    owner_enc = urllib.parse.quote(parts[0], safe="")
+    repo_enc = urllib.parse.quote(parts[1], safe="")
+    url = f"https://api.github.com/repos/{owner_enc}/{repo_enc}/stargazers/history?per_page=8"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "github-stars-share",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    for attempt in range(2):
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if resp.status == 202 and attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                if resp.status != 200:
+                    return {"metrics": None, "rate_limited": False}
+                payload = json.loads(resp.read().decode("utf-8"))
+                return {
+                    "metrics": compute_recent_stars_from_history(payload),
+                    "rate_limited": False,
+                }
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403 and exc.headers.get("X-RateLimit-Remaining") == "0":
+                return {"metrics": None, "rate_limited": True}
+            return {"metrics": None, "rate_limited": False}
+        except Exception:
+            return {"metrics": None, "rate_limited": False}
+
+    return {"metrics": None, "rate_limited": False}
+
+
+def enrich_recent_stars(
+    data: Dict[str, Any], token: Optional[str] = None, max_workers: int = 8
+) -> None:
+    unique_names: List[str] = []
+    seen = set()
+    for lst in data.get("lists", []):
+        for repo in lst.get("repos", []):
+            name = repo.get("nameWithOwner")
+            if not name or name in seen:
+                continue
+            if repo.get("recentStars30d") is not None and repo.get("recentStars7d") is not None:
+                continue
+            seen.add(name)
+            unique_names.append(name)
+
+    if not unique_names:
+        return
+
+    stop_event = threading.Event()
+    results: Dict[str, Dict[str, int]] = {}
+
+    def worker(full_name: str) -> None:
+        if stop_event.is_set():
+            return
+        res = fetch_repo_star_history(full_name, token=token)
+        if res["rate_limited"]:
+            stop_event.set()
+            return
+        if res["metrics"] is not None:
+            results[full_name] = res["metrics"]
+
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(unique_names))) as pool:
+        list(pool.map(worker, unique_names))
+
+    for lst in data.get("lists", []):
+        for repo in lst.get("repos", []):
+            metrics = results.get(repo.get("nameWithOwner", ""))
+            if metrics is not None:
+                repo["recentStars7d"] = metrics["recentStars7d"]
+                repo["recentStars30d"] = metrics["recentStars30d"]
+
+
 def fetch_stars_lists(
     username: Optional[str] = None,
     include_private: bool = False,
     token: Optional[str] = None,
     fallback_starred: bool = True,
+    include_recent: bool = True,
 ) -> Dict[str, Any]:
     tok = token or resolve_token()
     use_viewer = username is None or include_private
@@ -315,7 +455,10 @@ def fetch_stars_lists(
                 }
             )
 
-    return {
+    result = {
         "user": user_info,
         "lists": lists,
     }
+    if include_recent and lists:
+        enrich_recent_stars(result, token=tok)
+    return result

@@ -60,13 +60,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--sort",
-        choices=("stars", "added"),
-        default="stars",
-        help="Repository sort order within each card (default: stars)",
+        choices=("recent30d", "recent7d", "stars", "added"),
+        default="recent30d",
+        help="Repository sort order within each card (default: recent30d)",
     )
     parser.add_argument(
         "--list-sort",
-        choices=("stars", "repos", "name", "github"),
+        choices=("recent30d", "recent7d", "stars", "repos", "name", "github"),
         default="stars",
         help="Star list sort order across cards (default: stars)",
     )
@@ -100,7 +100,32 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def list_recent_total(lst: Dict[str, Any], field: str) -> Any:
+    total = 0
+    has_data = False
+    for repo in lst.get("repos", []):
+        val = repo.get(field)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            total += max(0, int(val))
+            has_data = True
+    return total if has_data else None
+
+
 def sort_lists(lists: List[Dict[str, Any]], list_sort: str) -> List[Dict[str, Any]]:
+    if list_sort in ("recent30d", "recent7d"):
+        field = "recentStars7d" if list_sort == "recent7d" else "recentStars30d"
+
+        def key_fn(lst: Dict[str, Any]) -> Any:
+            recent = list_recent_total(lst, field)
+            return (
+                0 if recent is not None else 1,
+                -(recent or 0),
+                -int(lst.get("totalStars", 0)),
+                -int(lst.get("repoCount", 0)),
+                lst["name"].lower(),
+            )
+
+        return sorted(lists, key=key_fn)
     if list_sort == "stars":
         return sorted(
             lists,
@@ -203,6 +228,7 @@ def main() -> None:
                         theme=theme,
                         max_repos=args.max_repos,
                         sort_by=args.sort,
+                        list_sort=args.list_sort,
                         qr_url_override=args.qr_url,
                     ),
                     encoding="utf-8",

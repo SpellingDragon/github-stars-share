@@ -305,6 +305,11 @@ body {
   background: var(--studio-surface-2);
 }
 
+.studio-banner > span {
+  flex: 1;
+  min-width: 240px;
+}
+
 .studio-banner.is-ok {
   background: var(--studio-ok-bg);
   border-color: var(--studio-ok);
@@ -364,6 +369,8 @@ body {
 }
 
 .studio-seg button {
+  flex: 1;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   color: var(--studio-muted);

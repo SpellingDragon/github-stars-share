@@ -45,48 +45,15 @@
         <button type="button" class="studio-chip" data-preset="demo-list" data-i18n="presetSingleList">单专题演示 (go-chinese-nlp)</button>
         <button type="button" class="studio-chip" data-preset="https://github.com/sindresorhus?tab=stars">sindresorhus?tab=stars</button>
         <button type="button" class="studio-chip" data-preset="https://github.com/torvalds?tab=stars">torvalds?tab=stars</button>
+        <input id="import-json-input" type="file" accept=".json,application/json" class="studio-hidden"/>
+        <button type="button" id="import-json-btn" class="studio-chip" data-i18n="importJsonBtn">导入 stars-data.json</button>
       </div>
-
-      <details id="settings-details" class="studio-settings">
-        <summary>
-          <span>▸</span>
-          <span data-i18n="settingsSummary">数据源与连接设置（GitHub Token / 自建 Worker 代理 / 导入 JSON）</span>
-        </summary>
-        <div class="studio-settings-grid">
-          <div class="studio-field">
-            <label for="token-input" data-i18n="tokenLabel">GitHub Token（可选，只读公开权限即可）</label>
-            <div class="studio-inline-row">
-              <input id="token-input" class="studio-input" type="password" placeholder="ghp_... or github_pat_..." autocomplete="off"/>
-              <button type="button" id="toggle-token-btn" class="studio-btn studio-btn-sm">👁</button>
-              <button type="button" id="clear-token-btn" class="studio-btn studio-btn-sm">Clear</button>
-            </div>
-            <label class="studio-checkbox">
-              <input id="save-token-check" type="checkbox"/>
-              <span data-i18n="saveTokenLabel">记住 Token 到本机浏览器 (localStorage)</span>
-            </label>
-            <label class="studio-checkbox">
-              <input id="include-private-check" type="checkbox"/>
-              <span data-i18n="includePrivateLabel">包含私有清单（仅当 Token 属于当前查询账号时有效）</span>
-            </label>
-            <small data-i18n="tokenHint">仅存于浏览器本地，直连 api.github.com/graphql；填写后可获得 100% 完整字段（含 #topics 标签与全量分页）。</small>
-          </div>
-
-          <div class="studio-field">
-            <label for="proxy-input" data-i18n="proxyLabel">自定义 CORS 代理 / Cloudflare Worker（可选）</label>
-            <input id="proxy-input" class="studio-input" type="url" placeholder="https://your-worker.workers.dev/?url={url}"/>
-            <small data-i18n="proxyHint">未填 Token 且留空时自动尝试公开代理及 GitHub REST 降级；可部署仓库内 worker/cors-proxy.js 获取稳定免 Token 抓取。</small>
-            <div style="margin-top:6px;">
-              <input id="import-json-input" type="file" accept=".json,application/json" class="studio-hidden"/>
-              <button type="button" id="import-json-btn" class="studio-btn studio-btn-sm" data-i18n="importJsonBtn">导入 stars-data.json</button>
-            </div>
-          </div>
-        </div>
-      </details>
 
       <div id="status-banner" class="studio-banner studio-hidden">
         <span id="status-text"></span>
-        <div id="status-actions" class="studio-hidden">
-          <button type="button" id="open-settings-btn" class="studio-btn studio-btn-sm" data-i18n="openSettingsBtn">配置 Token / 代理</button>
+        <div id="status-actions" class="studio-inline-row studio-hidden">
+          <button type="button" id="pause-trends-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="pauseTrendsBtn">暂停队列</button>
+          <button type="button" id="load-trends-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="loadTrendsBtn">继续队列</button>
         </div>
       </div>
     </section>
@@ -118,7 +85,9 @@
           <div class="studio-control-item">
             <label for="repo-sort-select" data-i18n="repoSortLabel">仓库排序</label>
             <select id="repo-sort-select" class="studio-select">
-              <option value="stars" data-i18n="sortStars">星标降序</option>
+              <option value="recent30d" selected data-i18n="sortRecent30d">近 30 天新增</option>
+              <option value="recent7d" data-i18n="sortRecent7d">近 7 天新增</option>
+              <option value="stars" data-i18n="sortStars">总星标降序</option>
               <option value="added" data-i18n="sortAdded">添加顺序</option>
             </select>
           </div>
@@ -126,7 +95,9 @@
           <div id="list-sort-wrap" class="studio-control-item">
             <label for="list-sort-select" data-i18n="listSortLabel">清单排序</label>
             <select id="list-sort-select" class="studio-select">
-              <option value="stars" data-i18n="listSortStars">总星标</option>
+              <option value="stars" selected data-i18n="listSortStars">总星标</option>
+              <option value="recent30d" data-i18n="listSortRecent30d">近 30 天新增</option>
+              <option value="recent7d" data-i18n="listSortRecent7d">近 7 天新增</option>
               <option value="repos" data-i18n="listSortRepos">仓库数</option>
               <option value="name" data-i18n="listSortName">名称</option>
               <option value="github" data-i18n="listSortGithub">原顺序</option>

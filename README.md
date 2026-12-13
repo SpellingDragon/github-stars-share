@@ -34,9 +34,9 @@ GitHub Star Lists are a great way to organize open-source collections, yet shari
 
 - **Flexible Input Parsing**: Accepts full URLs (`https://github.com/<user>?tab=stars`, `https://github.com/stars/<user>/lists/<slug>`), `@handle`, or plain usernames.
 - **Automatic Fallback for Users Without Star Lists**: If the target account has not created public Star Lists yet, both the Web Studio and CLI automatically aggregate their recently starred repositories into a curated `Starred Repositories` share card.
-- **Dual-Engine Browser Fetching**:
-  - **Public / Tokenless Mode**: Works out of the box via public CORS proxies (with automatic fallback to GitHub REST API) or your own 1-file Cloudflare Worker (`worker/cors-proxy.js`).
-  - **GitHub Token Mode (Full Fields)**: Paste a zero-scope / read-only GitHub Token locally in the browser to call `api.github.com/graphql` directly for 100% complete `#topics` tags, full pagination, and optional private lists.
+- **Zero-Config Browser Fetching & Trend Queue**:
+  - Works out of the box with zero GitHub Token or CORS configuration via public proxies and automatic GitHub REST fallback.
+  - **Local Cache & Ordered Queue Auto-Resume**: Fetches 30d/7d star growth sequentially in an ordered queue, caches results in browser `localStorage`, and automatically resumes with a live countdown and ETA when anonymous REST quota resets.
 - **Two Card Layouts & Dual Themes**:
   - **Overview Atlas (`1236px` -> `2472px` @2x)**: User profile, overall language distribution bar, QR code, and indexed cards for every list.
   - **Topic List Card (`1080px` -> `2160px` @2x)**: Accent top stripe, repo numbering, star counts, descriptions, language dots, `#topics` pills, and QR code (automatically switches between 1-column and 2-column grids).
@@ -75,23 +75,10 @@ https://spellingdragon.github.io/github-stars-share/?url=https://github.com/star
 
 | Mode | Auth Required | Fields &amp; Coverage | Notes |
 | :--- | :---: | :--- | :--- |
-| **GitHub GraphQL API** | Optional Read-only Token | Full Star Lists, full pagination, `#topics`, optional private lists | Token stays in your browser (`localStorage` only if checked) |
-| **Custom Cloudflare Worker** | None | Public Star Lists &amp; starred fallback (no `#topics`) | Deploy `worker/cors-proxy.js` in ~1 minute; restricts upstream to `github.com` Stars paths only |
-| **Default Public Proxy + REST** | None | Public Star Lists when public proxy is reachable; REST fallback (`Starred Repositories`) | Subject to public proxy availability and GitHub REST 60 req/hr unauthenticated limit |
-| **Import `stars-data.json`** | None | Identical to exported CLI JSON | Works completely offline |
+| **Zero-Config Public Proxy + REST** | None | Public Star Lists when public proxy is reachable; automatic REST fallback (`Starred Repositories`) | Requires no Token or proxy setup; recent star trends run in an ordered queue with local `localStorage` cache, ETA, and auto-resume on rate-limit reset |
+| **Import `stars-data.json`** | None | Identical to exported CLI JSON | Works completely offline (can also run the trend queue on demand if trends are missing) |
 
----
-
-## Optional: Deploy Your Own CORS Proxy (Cloudflare Worker)
-
-GitHub HTML pages (`github.com/<user>?tab=stars`) do not send CORS headers for browser `fetch()`. For fast, reliable tokenless HTML fetching in the static Web Studio, deploy [`worker/cors-proxy.js`](./worker/cors-proxy.js) to Cloudflare Workers:
-
-1. Create a new Cloudflare Worker and paste the contents of [`worker/cors-proxy.js`](./worker/cors-proxy.js).
-2. The worker enforces an allowlist so it only proxies `GET` requests to `https://github.com/<user>?tab=stars` and `https://github.com/stars/<user>/lists/<slug>`.
-3. Copy your Worker URL into **Connection & Data Source Settings -> Custom CORS Proxy** in the Web Studio, e.g.:
-   ```text
-   https://your-worker.workers.dev/?url={url}
-   ```
+> Need 100% `#topics` tags, private lists, or 5,000 req/hr bulk throughput? Use the **Local CLI (`stars_share.py`)** below (auto-reuses your local `gh` auth) and optionally import the generated `stars-data.json` into the Web Studio.
 
 ---
 
@@ -135,8 +122,8 @@ python3 stars_share.py --from-json docs/demo-data.json -t both
 | `-t, --theme` | `both`, `light`, or `dark` | `both` |
 | `-o, --out` | Output directory | `./output` |
 | `--max-repos` | Max repos shown per list on the Overview Atlas (`0` = all) | `4` |
-| `--sort` | Repo ordering inside cards: `stars` or `added` | `stars` |
-| `--list-sort` | List ordering on Overview Atlas: `stars`, `repos`, `name`, `github` | `stars` |
+| `--sort` | Repo ordering inside cards: `recent30d`, `recent7d`, `stars`, or `added` | `recent30d` |
+| `--list-sort` | List ordering on Overview Atlas: `stars`, `recent30d`, `recent7d`, `repos`, `name`, `github` | `stars` |
 | `--include-private` | Include private Star Lists when querying your own account | `false` |
 | `--qr-url` | Override QR destination URL for Overview Atlas | User's `?tab=stars` URL |
 | `--save-json` | Save extracted JSON data to a file | — |

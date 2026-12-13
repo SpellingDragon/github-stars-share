@@ -139,9 +139,36 @@ def compute_language_stats(lists: List[Dict[str, Any]], top_n: int = 6) -> List[
     return top
 
 
+def recent_window_spec(sort_by: str, list_sort: str = "stars") -> tuple:
+    use_7d = sort_by == "recent7d" or (
+        sort_by not in ("recent30d", "recent7d") and list_sort == "recent7d"
+    )
+    return ("7d", "recentStars7d") if use_7d else ("30d", "recentStars30d")
+
+
+def get_repo_recent(repo: Dict[str, Any], field: str) -> Optional[int]:
+    val = repo.get(field)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return max(0, int(val))
+    return None
+
+
 def sort_repos(repos: List[Dict[str, Any]], sort_by: str) -> List[Dict[str, Any]]:
+    if sort_by in ("recent30d", "recent7d"):
+        field = "recentStars7d" if sort_by == "recent7d" else "recentStars30d"
+
+        def key_fn(r: Dict[str, Any]) -> Any:
+            val = get_repo_recent(r, field)
+            return (
+                0 if val is not None else 1,
+                -(val or 0),
+                -int(r.get("stargazerCount") or 0),
+                r["nameWithOwner"].lower(),
+            )
+
+        return sorted(repos, key=key_fn)
     if sort_by == "stars":
-        return sorted(repos, key=lambda r: (-r["stargazerCount"], r["nameWithOwner"].lower()))
+        return sorted(repos, key=lambda r: (-int(r.get("stargazerCount") or 0), r["nameWithOwner"].lower()))
     return list(repos)
 
 
@@ -172,6 +199,9 @@ def theme_css(theme: str) -> str:
           --pill-bg: #21262d;
           --pill-border: #30363d;
           --star-color: #e3b341;
+          --delta-color: #3fb950;
+          --delta-bg: rgba(46, 160, 67, 0.16);
+          --delta-border: rgba(63, 185, 80, 0.28);
           --link-color: #58a6ff;
           --qr-card-bg: #161b22;
           --qr-card-border: #30363d;
@@ -195,6 +225,9 @@ def theme_css(theme: str) -> str:
           --pill-bg: #f1f5f9;
           --pill-border: #dbe3ec;
           --star-color: #b45309;
+          --delta-color: #1a7f37;
+          --delta-bg: #dafbe1;
+          --delta-border: rgba(26, 127, 55, 0.22);
           --link-color: #0969da;
           --qr-card-bg: #f8fafc;
           --qr-card-border: #d0d7de;
@@ -293,6 +326,11 @@ def theme_css(theme: str) -> str:
       color: var(--text-secondary);
       white-space: nowrap;
     }
+    .delta-hero-pill {
+      color: var(--delta-color);
+      background: var(--delta-bg);
+      border-color: var(--delta-border);
+    }
     .lang-dot {
       width: 9px;
       height: 9px;
@@ -317,7 +355,8 @@ def build_overview_html(
     data: Dict[str, Any],
     theme: str = "light",
     max_repos: int = 4,
-    sort_by: str = "stars",
+    sort_by: str = "recent30d",
+    list_sort: str = "stars",
     qr_url_override: Optional[str] = None,
 ) -> str:
     user = data["user"]
@@ -330,6 +369,20 @@ def build_overview_html(
     unique_repos = {r["nameWithOwner"] for lst in lists for r in lst["repos"]}
     total_list_repos = len(unique_repos) or user.get("totalStarred", 0)
     date_str = datetime.now().strftime("%Y-%m-%d")
+    win_label, recent_field = recent_window_spec(sort_by, list_sort)
+    recent_by_repo: Dict[str, int] = {}
+    for lst in lists:
+        for r in lst["repos"]:
+            val = get_repo_recent(r, recent_field)
+            if val is not None and r["nameWithOwner"] not in recent_by_repo:
+                recent_by_repo[r["nameWithOwner"]] = val
+    has_recent = len(recent_by_repo) > 0
+    unique_recent_total = sum(recent_by_repo.values())
+    overview_delta_pill = (
+        f'<span class="pill delta-hero-pill mono">▲ +{format_stars(unique_recent_total)} · {win_label}</span>'
+        if has_recent
+        else ""
+    )
 
     lang_bar_segments = "".join(
         f'<span style="width:{item["pct"]}%;background:{esc(item["color"])}"></span>'
@@ -360,11 +413,17 @@ def build_overview_html(
                 if r.get("language")
                 else '<span class="lang-dot" style="background:#8b949e"></span>'
             )
+            delta = get_repo_recent(r, recent_field)
+            delta_html = (
+                f'<span class="delta-badge mono">+{format_stars(delta)}/{win_label}</span>'
+                if delta is not None and delta > 0
+                else ""
+            )
             repo_rows.append(
                 f'<div class="repo-row">'
                 f'  <div class="repo-top">'
                 f'    <div class="repo-name">{lang_dot}<span class="repo-owner">{esc(owner)}/</span><strong>{esc(repo_name)}</strong></div>'
-                f'    <span class="star-badge mono">★ {format_stars(r["stargazerCount"])}</span>'
+                f'    <div class="repo-metrics">{delta_html}<span class="star-badge mono">★ {format_stars(r["stargazerCount"])}</span></div>'
                 f'  </div>'
                 f'  {desc_html}'
                 f'</div>'
@@ -604,6 +663,23 @@ def build_overview_html(
       color: var(--star-color);
       flex-shrink: 0;
     }
+    .repo-metrics {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .delta-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--delta-color);
+      background: var(--delta-bg);
+      border: 1px solid var(--delta-border);
+      padding: 1px 6px;
+      border-radius: 999px;
+      line-height: 1.35;
+      flex-shrink: 0;
+    }
     .repo-desc {
       font-size: 11.5px;
       color: var(--text-muted);
@@ -643,6 +719,7 @@ def build_overview_html(
         <div class="eyebrow-row">
           <span class="eyebrow">GitHub Stars Atlas</span>
           <span class="pill mono">{len(lists)} {overview_list_unit} · {total_list_repos} {overview_repo_unit}</span>
+          {overview_delta_pill}
           <span class="pill mono">{date_str}</span>
         </div>
         <div class="profile-row">
@@ -680,7 +757,7 @@ def build_list_html(
     index: int,
     total_lists: int,
     theme: str = "light",
-    sort_by: str = "stars",
+    sort_by: str = "recent30d",
 ) -> str:
     accents = ACCENTS_DARK if theme == "dark" else ACCENTS_LIGHT
     accent_fg, accent_bg = accents[index % len(accents)]
@@ -693,6 +770,15 @@ def build_list_html(
     lang_stats = compute_language_stats([lst], top_n=4)
     total_stars = sum(r["stargazerCount"] for r in all_repos)
     date_str = datetime.now().strftime("%Y-%m-%d")
+    win_label, recent_field = recent_window_spec(sort_by)
+    recent_vals = [v for v in (get_repo_recent(r, recent_field) for r in all_repos) if v is not None]
+    has_recent = len(recent_vals) > 0
+    list_recent_total = sum(recent_vals)
+    list_delta_pill = (
+        f'<span class="pill delta-hero-pill mono">▲ +{format_stars(list_recent_total)} · {win_label}</span>'
+        if has_recent
+        else ""
+    )
 
     lang_pills = "".join(
         f'<span class="pill"><span class="lang-dot" style="background:{esc(item["color"])}"></span>'
@@ -718,6 +804,12 @@ def build_list_html(
             if (lang_html or topics_wrap)
             else ""
         )
+        delta = get_repo_recent(r, recent_field)
+        delta_html = (
+            f'<span class="delta-pill mono">▲ +{format_stars(delta)} · {win_label}</span>'
+            if delta is not None and delta > 0
+            else ""
+        )
         repo_cards.append(
             f'<article class="repo-card">'
             f'  <div class="repo-card-head">'
@@ -725,7 +817,7 @@ def build_list_html(
             f'      <span class="repo-num mono">{idx_r:02d}</span>'
             f'      <span class="repo-title"><span class="repo-owner">{esc(owner)}/</span><strong>{esc(repo_name)}</strong></span>'
             f'    </div>'
-            f'    <span class="star-pill mono">★ {format_stars(r["stargazerCount"])}</span>'
+            f'    <div class="repo-card-metrics">{delta_html}<span class="star-pill mono">★ {format_stars(r["stargazerCount"])}</span></div>'
             f'  </div>'
             f'{desc_html}'
             f'{meta_html}'
@@ -865,6 +957,22 @@ def build_list_html(
       border-radius: 999px;
       flex-shrink: 0;
     }}
+    .repo-card-metrics {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }}
+    .delta-pill {{
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--delta-color);
+      background: var(--delta-bg);
+      border: 1px solid var(--delta-border);
+      padding: 3px 9px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }}
     .repo-card-desc {{
       font-size: 13.5px;
       color: var(--text-secondary);
@@ -923,6 +1031,7 @@ def build_list_html(
           <span class="list-badge mono">{badge_text}</span>
           <span class="pill mono">{lst["repoCount"]} {repo_unit}</span>
           <span class="pill mono">Total ★ {format_stars(total_stars)}</span>
+          {list_delta_pill}
           <span class="pill mono">{date_str}</span>
         </div>
         <h1 class="hero-title">{esc(lst["name"])}</h1>

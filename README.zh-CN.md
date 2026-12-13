@@ -34,9 +34,9 @@ GitHub Star Lists 非常适合整理开源项目专题，但在社交媒体、�
 
 - **兼容任意 GitHub Stars 输入形态**：支持用户星标页（`https://github.com/<user>?tab=stars`）、单个专题清单（`https://github.com/stars/<user>/lists/<slug>`）、`@用户名` 或纯用户名。
 - **无专题清单账号自动降级**：若目标账号尚未创建公开 Star List，Web 工作台与 CLI 均会自动聚合其近期公开 Star 仓库，生成专属 `Starred Repositories` 精选分享卡。
-- **浏览器端双引擎抓取架构**：
-  - **免配置公开抓取**：内置公共 CORS 代理竞速与 GitHub REST API 自动降级，无需 Token 即可直接出图；亦附带单文件 Cloudflare Worker（`worker/cors-proxy.js`）供自建稳定代理。
-  - **GitHub Token 完整模式**：在浏览器本地填写只读（可零权限勾选）GitHub Token，即可直连 `api.github.com/graphql`，获取 100% 完整的 `#topics` 标签、全量分页与可选私有清单。
+- **免配置浏览器直出与趋势队列续抓**：
+  - 无需用户填写 GitHub Token 或配置 CORS 代理，内置公共代理竞速与 GitHub REST 自动降级，开箱可用。
+  - **本地缓存 + 有序队列自动续抓**：按清单轮询有序抓取近 30 天 / 近 7 天星标增量并实时写入浏览器 `localStorage` 缓存；触发匿名额度上限时自动显示倒计时与预计完成时间，额度重置后自动续抓。
 - **双模式排版 × 亮暗双主题**：
   - **总览清单图谱（`2472px` Retina 宽度）**：展示账号头像与简介、全局编程语言分布条、直达二维码及全部专题索引卡片。
   - **专题分享卡片（`2160px` Retina 宽度）**：按清单序号自动切换配色条、编号条目、Star 数、语言色点、`#topics` 标签与二维码，并在超过 8 个仓库时自动切换为双栏网格。
@@ -73,25 +73,12 @@ https://spellingdragon.github.io/github-stars-share/?url=https://github.com/star
 
 ### 浏览器端数据源说明
 
-| 数据模式 | 是否需要 Token | 字段完整度 | 说明 |
+| 数据模式 | 是否需要配置 | 字段完整度 | 说明 |
 | :--- | :---: | :--- | :--- |
-| **GitHub GraphQL API** | 需只读 Token | 完整 Star Lists、全量分页、`#topics`、支持可选私有清单 | Token 仅留在当前浏览器内存（勾选记住后才存入 `localStorage`） |
-| **自建 Cloudflare Worker** | 不需要 | 公开 Star Lists 与精选降级（HTML 模式不含 `#topics`） | 部署仓库内 `worker/cors-proxy.js` 约 1 分钟，仅放行 `github.com` Stars 路径 |
-| **默认公共代理 + REST 降级** | 不需要 | 公共代理可用时抓取公开清单，超时则直连 REST 生成精选卡 | 受公共代理稳定性及 GitHub 匿名 REST 每小时 60 次限额影响 |
-| **导入 `stars-data.json`** | 不需要 | 与 CLI 导出 JSON 完全一致 | 支持纯离线渲染与二次导出 |
+| **免配置公开代理 + REST** | 不需要 | 公共代理可用时抓取公开清单，不可达时自动直连 REST 生成精选卡 | 无需填写 Token 或代理地址；近期星标趋势按队列有序抓取，支持 `localStorage` 本地缓存、预计完成时间显示与限额重置自动续抓 |
+| **导入 `stars-data.json`** | 不需要 | 与 CLI 导出 JSON 完全一致 | 支持纯离线渲染与二次导出，缺失趋势时也可按队列自动补齐 |
 
----
-
-## 可选：1 分钟自建 Cloudflare Worker 代理
-
-由于 `github.com/<user>?tab=stars` 与列表页面不返回浏览器 CORS 响应头，若希望免 Token 稳定抓取任意公开专题清单，可部署仓库内的 [`worker/cors-proxy.js`](./worker/cors-proxy.js)：
-
-1. 在 Cloudflare Workers 新建 Worker，粘贴 [`worker/cors-proxy.js`](./worker/cors-proxy.js) 的代码并部署。
-2. 该脚本内置严格白名单，仅允许代理 `GET` 请求访问 `https://github.com/<user>?tab=stars` 与 `https://github.com/stars/<user>/lists/<slug>`。
-3. 在 Web 工作台展开「数据源与连接设置」，填入你的 Worker 地址即可：
-   ```text
-   https://your-worker.workers.dev/?url={url}
-   ```
+> 如需获取 100% `#topics` 标签、私有清单或高速拉取大量仓库，可使用下方 **本地 CLI 命令行（`stars_share.py`）**（自动复用本机 `gh` 登录态），生成的 `stars-data.json` 也可直接导入 Web 工作台渲染。
 
 ---
 
@@ -135,8 +122,8 @@ python3 stars_share.py --from-json docs/demo-data.json -t both
 | `-t, --theme` | `both`、`light` 或 `dark` | `both` |
 | `-o, --out` | 输出目录 | `./output` |
 | `--max-repos` | 总览图谱中每组展示的最大仓库数（`0` 为全部展示） | `4` |
-| `--sort` | 仓库排序：`stars`（星标降序）或 `added`（添加顺序） | `stars` |
-| `--list-sort` | 总览图谱清单排序：`stars`、`repos`、`name`、`github` | `stars` |
+| `--sort` | 仓库排序：`recent30d`（近 30 天新增）、`recent7d`（近 7 天新增）、`stars`（总星标降序）或 `added`（添加顺序） | `recent30d` |
+| `--list-sort` | 总览图谱清单排序：`stars`、`recent30d`、`recent7d`、`repos`、`name`、`github` | `stars` |
 | `--include-private` | 查询自身账号时包含私有清单 | `false` |
 | `--qr-url` | 自定义总览图谱二维码目标链接 | 用户 `?tab=stars` 主页 |
 | `--save-json` | 将提取的数据保存为 JSON 文件 | — |

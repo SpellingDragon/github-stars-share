@@ -20,7 +20,7 @@
       "updatedAt": "2026-12-13T13:23:30Z",
       "url": "https://github.com/stars/SpellingDragon/lists/automation-dev-misc",
       "repoCount": 6,
-      "totalStars": 12944,
+      "totalStars": 12945,
       "repos": [
         {
           "nameWithOwner": "ls0f/cracker",
@@ -35,7 +35,9 @@
             "proxy",
             "socks5",
             "http"
-          ]
+          ],
+          "recentStars7d": 1,
+          "recentStars30d": 1
         },
         {
           "nameWithOwner": "xdevplatform/samples",
@@ -52,14 +54,16 @@
             "ruby",
             "java",
             "python"
-          ]
+          ],
+          "recentStars7d": 0,
+          "recentStars30d": 4
         },
         {
           "nameWithOwner": "MaaXYZ/MaaFramework",
           "name": "MaaFramework",
           "owner": "MaaXYZ",
           "description": "基于图像识别的自动化黑盒测试框架 | An automation black-box testing framework based on image recognition",
-          "stargazerCount": 5352,
+          "stargazerCount": 5353,
           "url": "https://github.com/MaaXYZ/MaaFramework",
           "language": "C++",
           "languageColor": "#f34b7d",
@@ -67,7 +71,9 @@
             "maafw",
             "computer-use",
             "computer-vision"
-          ]
+          ],
+          "recentStars7d": 48,
+          "recentStars30d": 177
         },
         {
           "nameWithOwner": "xmoezzz/CrySirror",
@@ -84,7 +90,9 @@
             "game-engine-3d",
             "visual-novel",
             "game-port"
-          ]
+          ],
+          "recentStars7d": 8,
+          "recentStars30d": 48
         },
         {
           "nameWithOwner": "KingKongRobotics/jumper",
@@ -99,7 +107,9 @@
             "crab-robot",
             "robot",
             "robotics"
-          ]
+          ],
+          "recentStars7d": 25,
+          "recentStars30d": 171
         },
         {
           "nameWithOwner": "mattpocock/mattpocock",
@@ -110,7 +120,9 @@
           "url": "https://github.com/mattpocock/mattpocock",
           "language": "",
           "languageColor": "#8b949e",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 25,
+          "recentStars30d": 124
         }
       ]
     },
@@ -139,7 +151,9 @@
             "pinyin",
             "golang",
             "chinese"
-          ]
+          ],
+          "recentStars7d": 0,
+          "recentStars30d": 1
         },
         {
           "nameWithOwner": "go-ego/gse",
@@ -156,7 +170,9 @@
             "nlp",
             "gse",
             "hmm"
-          ]
+          ],
+          "recentStars7d": 4,
+          "recentStars30d": 11
         },
         {
           "nameWithOwner": "wangbin/jiebago",
@@ -167,7 +183,9 @@
           "url": "https://github.com/wangbin/jiebago",
           "language": "Go",
           "languageColor": "#00ADD8",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 0,
+          "recentStars30d": 0
         }
       ]
     },
@@ -191,7 +209,9 @@
           "url": "https://github.com/zai-org/ChatGLM-6B",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 5,
+          "recentStars30d": 20
         },
         {
           "nameWithOwner": "tatsu-lab/stanford_alpaca",
@@ -206,7 +226,9 @@
             "deep-learning",
             "instruction-following",
             "language-model"
-          ]
+          ],
+          "recentStars7d": 5,
+          "recentStars30d": 26
         },
         {
           "nameWithOwner": "aiwaves-cn/RecurrentGPT",
@@ -217,7 +239,9 @@
           "url": "https://github.com/aiwaves-cn/RecurrentGPT",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1,
+          "recentStars30d": 1
         },
         {
           "nameWithOwner": "facebookresearch/faiss",
@@ -228,7 +252,9 @@
           "url": "https://github.com/facebookresearch/faiss",
           "language": "C++",
           "languageColor": "#f34b7d",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 62,
+          "recentStars30d": 506
         },
         {
           "nameWithOwner": "twitter/the-algorithm-ml",
@@ -239,7 +265,9 @@
           "url": "https://github.com/twitter/the-algorithm-ml",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 4,
+          "recentStars30d": 19
         }
       ]
     },
@@ -252,14 +280,14 @@
       "updatedAt": "2026-12-13T13:23:31Z",
       "url": "https://github.com/stars/SpellingDragon/lists/agent-frameworks-memory",
       "repoCount": 6,
-      "totalStars": 402230,
+      "totalStars": 402297,
       "repos": [
         {
           "nameWithOwner": "deepseek-ai/deepseek-harness",
           "name": "deepseek-harness",
           "owner": "deepseek-ai",
           "description": "DeepSeek Harness: Everything is a Plugin.",
-          "stargazerCount": 294341,
+          "stargazerCount": 294379,
           "url": "https://github.com/deepseek-ai/deepseek-harness",
           "language": "TypeScript",
           "languageColor": "#3178c6",
@@ -268,18 +296,22 @@
             "dsh",
             "dsh-plugin",
             "ai-agents"
-          ]
+          ],
+          "recentStars7d": 2928,
+          "recentStars30d": 14746
         },
         {
           "nameWithOwner": "google-research/harness2",
           "name": "harness2",
           "owner": "google-research",
           "description": "",
-          "stargazerCount": 28425,
+          "stargazerCount": 28447,
           "url": "https://github.com/google-research/harness2",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1144,
+          "recentStars30d": 4757
         },
         {
           "nameWithOwner": "HKUDS/AgentPilot",
@@ -290,14 +322,16 @@
           "url": "https://github.com/HKUDS/AgentPilot",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 18,
+          "recentStars30d": 165
         },
         {
           "nameWithOwner": "trpc-group/trpc-agent-go",
           "name": "trpc-agent-go",
           "owner": "trpc-group",
           "description": "A Go framework for building production agent systems with graph workflows, tools, memory, A2A, AG-UI, MCP, evaluation, and observability.",
-          "stargazerCount": 1964,
+          "stargazerCount": 1965,
           "url": "https://github.com/trpc-group/trpc-agent-go",
           "language": "Go",
           "languageColor": "#00ADD8",
@@ -307,7 +341,9 @@
             "ai",
             "llm",
             "mcp"
-          ]
+          ],
+          "recentStars7d": 11,
+          "recentStars30d": 42
         },
         {
           "nameWithOwner": "letta-ai/letta",
@@ -323,14 +359,16 @@
             "llm-agent",
             "ai",
             "ai-agents"
-          ]
+          ],
+          "recentStars7d": 69,
+          "recentStars30d": 335
         },
         {
           "nameWithOwner": "volcengine/OpenViking",
           "name": "OpenViking",
           "owner": "volcengine",
           "description": "Self-evolving Context Database for AI Agents. Unify Agent Memory, Knowledge RAG and Skills.",
-          "stargazerCount": 43609,
+          "stargazerCount": 43615,
           "url": "https://github.com/volcengine/OpenViking",
           "language": "Python",
           "languageColor": "#3572A5",
@@ -340,7 +378,9 @@
             "agent-memory",
             "self-evolving",
             "agent-plugins"
-          ]
+          ],
+          "recentStars7d": 353,
+          "recentStars30d": 1554
         }
       ]
     },
@@ -353,7 +393,7 @@
       "updatedAt": "2026-12-13T13:23:28Z",
       "url": "https://github.com/stars/SpellingDragon/lists/personal-autonomous-agents",
       "repoCount": 7,
-      "totalStars": 600524,
+      "totalStars": 600530,
       "repos": [
         {
           "nameWithOwner": "TokenRhythm/opensquilla",
@@ -370,14 +410,16 @@
             "ai-agents",
             "deep-learning",
             "foundation-models"
-          ]
+          ],
+          "recentStars7d": 7,
+          "recentStars30d": 53
         },
         {
           "nameWithOwner": "openclaw/openclaw",
           "name": "openclaw",
           "owner": "openclaw",
           "description": "The AI that really does things. Any OS. Any Platform. The lobster way. 🦞",
-          "stargazerCount": 396102,
+          "stargazerCount": 396101,
           "url": "https://github.com/openclaw/openclaw",
           "language": "TypeScript",
           "languageColor": "#3178c6",
@@ -387,7 +429,9 @@
             "own-your-data",
             "personal",
             "crustacean"
-          ]
+          ],
+          "recentStars7d": 703,
+          "recentStars30d": 3242
         },
         {
           "nameWithOwner": "HKUDS/nanobot",
@@ -404,18 +448,22 @@
             "openclaw",
             "agent-framework",
             "chatbot"
-          ]
+          ],
+          "recentStars7d": 174,
+          "recentStars30d": 817
         },
         {
           "nameWithOwner": "sipeed/picoclaw",
           "name": "picoclaw",
           "owner": "sipeed",
           "description": "Tiny, Fast, and Deployable anywhere — automate the mundane, unleash your creativity",
-          "stargazerCount": 30217,
+          "stargazerCount": 30218,
           "url": "https://github.com/sipeed/picoclaw",
           "language": "Go",
           "languageColor": "#00ADD8",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 42,
+          "recentStars30d": 156
         },
         {
           "nameWithOwner": "zeroclaw-labs/zeroclaw",
@@ -432,7 +480,9 @@
             "ai",
             "openclaw",
             "infra"
-          ]
+          ],
+          "recentStars7d": 82,
+          "recentStars30d": 500
         },
         {
           "nameWithOwner": "FoundationAgents/OpenManus",
@@ -443,18 +493,22 @@
           "url": "https://github.com/FoundationAgents/OpenManus",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 32,
+          "recentStars30d": 234
         },
         {
           "nameWithOwner": "andrewyng/openworker",
           "name": "openworker",
           "owner": "andrewyng",
           "description": "",
-          "stargazerCount": 23426,
+          "stargazerCount": 23432,
           "url": "https://github.com/andrewyng/openworker",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1817,
+          "recentStars30d": 4363
         }
       ]
     },
@@ -484,7 +538,9 @@
             "nonebot",
             "qqbot",
             "mirai-bot"
-          ]
+          ],
+          "recentStars7d": 2,
+          "recentStars30d": 5
         },
         {
           "nameWithOwner": "MemeCrafters/nonebot-plugin-petpet",
@@ -495,7 +551,9 @@
           "url": "https://github.com/MemeCrafters/nonebot-plugin-petpet",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1,
+          "recentStars30d": 2
         },
         {
           "nameWithOwner": "MemeCrafters/nonebot-plugin-imageutils",
@@ -506,7 +564,9 @@
           "url": "https://github.com/MemeCrafters/nonebot-plugin-imageutils",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1,
+          "recentStars30d": 1
         },
         {
           "nameWithOwner": "opq-osc/bot_emojimix",
@@ -517,7 +577,9 @@
           "url": "https://github.com/opq-osc/bot_emojimix",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1,
+          "recentStars30d": 1
         },
         {
           "nameWithOwner": "tencent-connect/botgo",
@@ -531,7 +593,9 @@
           "topics": [
             "qq",
             "qqbot"
-          ]
+          ],
+          "recentStars7d": 3,
+          "recentStars30d": 7
         },
         {
           "nameWithOwner": "tencent-connect/bot-demos",
@@ -542,7 +606,9 @@
           "url": "https://github.com/tencent-connect/bot-demos",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1,
+          "recentStars30d": 1
         },
         {
           "nameWithOwner": "SpellingDragon/wechat-robot-go",
@@ -559,7 +625,9 @@
             "chatbot",
             "go",
             "golang"
-          ]
+          ],
+          "recentStars7d": 0,
+          "recentStars30d": 0
         },
         {
           "nameWithOwner": "bwmarrin/discordgo",
@@ -576,7 +644,9 @@
             "discord",
             "discordgo",
             "discord-api"
-          ]
+          ],
+          "recentStars7d": 6,
+          "recentStars30d": 15
         },
         {
           "nameWithOwner": "amatsagu/tempest",
@@ -593,7 +663,9 @@
             "go",
             "golang",
             "library"
-          ]
+          ],
+          "recentStars7d": 1,
+          "recentStars30d": 39
         }
       ]
     },
@@ -606,7 +678,7 @@
       "updatedAt": "2026-12-13T12:44:43Z",
       "url": "https://github.com/stars/SpellingDragon/lists/bilibili-live-streaming",
       "repoCount": 6,
-      "totalStars": 36345,
+      "totalStars": 36347,
       "repos": [
         {
           "nameWithOwner": "biliup/biliup",
@@ -623,14 +695,16 @@
             "douyu",
             "douyin",
             "youtube"
-          ]
+          ],
+          "recentStars7d": 23,
+          "recentStars30d": 110
         },
         {
           "nameWithOwner": "bililive-go/bililive-go",
           "name": "bililive-go",
           "owner": "bililive-go",
           "description": "一个直播录制工具",
-          "stargazerCount": 5889,
+          "stargazerCount": 5891,
           "url": "https://github.com/bililive-go/bililive-go",
           "language": "Go",
           "languageColor": "#00ADD8",
@@ -640,7 +714,9 @@
             "douyu",
             "bilibili",
             "longzhu"
-          ]
+          ],
+          "recentStars7d": 16,
+          "recentStars30d": 54
         },
         {
           "nameWithOwner": "AsaChiri/DDRecorder",
@@ -657,7 +733,9 @@
             "python",
             "vtuber",
             "bilibili-live"
-          ]
+          ],
+          "recentStars7d": 0,
+          "recentStars30d": 0
         },
         {
           "nameWithOwner": "xfgryujk/blivedm",
@@ -672,7 +750,9 @@
             "bilibili",
             "bilibili-live",
             "danmaku"
-          ]
+          ],
+          "recentStars7d": 3,
+          "recentStars30d": 8
         },
         {
           "nameWithOwner": "xfgryujk/blivechat",
@@ -687,7 +767,9 @@
             "bilibili",
             "bilibili-live",
             "obs-studio"
-          ]
+          ],
+          "recentStars7d": 3,
+          "recentStars30d": 15
         },
         {
           "nameWithOwner": "SocialSisterYi/bilibili-API-collect",
@@ -698,7 +780,9 @@
           "url": "https://github.com/SocialSisterYi/bilibili-API-collect",
           "language": "",
           "languageColor": "#8b949e",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 0,
+          "recentStars30d": 10
         }
       ]
     },
@@ -711,7 +795,7 @@
       "updatedAt": "2026-12-13T12:44:42Z",
       "url": "https://github.com/stars/SpellingDragon/lists/audio-speech-video-ai",
       "repoCount": 6,
-      "totalStars": 26668,
+      "totalStars": 26681,
       "repos": [
         {
           "nameWithOwner": "Plachtaa/VITS-fast-fine-tuning",
@@ -722,7 +806,9 @@
           "url": "https://github.com/Plachtaa/VITS-fast-fine-tuning",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1,
+          "recentStars30d": 1
         },
         {
           "nameWithOwner": "KakaruHayate/gsv.cpp",
@@ -738,7 +824,9 @@
             "gpt-sovits",
             "text-to-speech",
             "tts"
-          ]
+          ],
+          "recentStars7d": 2,
+          "recentStars30d": 17
         },
         {
           "nameWithOwner": "Vaibhavs10/fast-whisper-finetuning",
@@ -749,7 +837,9 @@
           "url": "https://github.com/Vaibhavs10/fast-whisper-finetuning",
           "language": "Jupyter Notebook",
           "languageColor": "#DA5B0B",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1,
+          "recentStars30d": 1
         },
         {
           "nameWithOwner": "openvpi/audio-slicer",
@@ -760,7 +850,9 @@
           "url": "https://github.com/openvpi/audio-slicer",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1,
+          "recentStars30d": 3
         },
         {
           "nameWithOwner": "zhimingshenjun/DD_KaoRou2",
@@ -771,14 +863,16 @@
           "url": "https://github.com/zhimingshenjun/DD_KaoRou2",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1,
+          "recentStars30d": 3
         },
         {
           "nameWithOwner": "nexu-io/openmotion",
           "name": "openmotion",
           "owner": "nexu-io",
           "description": "The open-source Claude Motion & CapCut alternative. Turn a reference video into editable motion graphics with your brand kit. Export MP4s for YouTube, YouTube Shorts, Instagram Reels, and TikTok. A full-stack agentic video studio with 300+ Motion.md guides and support for 22 agents, including Claude Code, Codex, DSH, and WorkBuddy.",
-          "stargazerCount": 19790,
+          "stargazerCount": 19803,
           "url": "https://github.com/nexu-io/openmotion",
           "language": "TypeScript",
           "languageColor": "#3178c6",
@@ -788,7 +882,9 @@
             "claude-code",
             "generative-ai",
             "local-first"
-          ]
+          ],
+          "recentStars7d": 818,
+          "recentStars30d": 10002
         }
       ]
     },
@@ -801,7 +897,7 @@
       "updatedAt": "2026-12-13T12:44:41Z",
       "url": "https://github.com/stars/SpellingDragon/lists/llm-api-proxy-sdk",
       "repoCount": 4,
-      "totalStars": 80978,
+      "totalStars": 80984,
       "repos": [
         {
           "nameWithOwner": "justlovemaki/AIClient2API",
@@ -818,14 +914,16 @@
             "antigravity",
             "codex",
             "grok"
-          ]
+          ],
+          "recentStars7d": 24,
+          "recentStars30d": 113
         },
         {
           "nameWithOwner": "router-for-me/CLIProxyAPI",
           "name": "CLIProxyAPI",
           "owner": "router-for-me",
           "description": "Wrap Antigravity, ChatGPT Codex, Claude Code, Grok Build, Muse Code, Devin as an OpenAI/Gemini/Claude/Codex compatible API service, allowing you to enjoy the free Gemini Series, GPT Series, Grok Series, Claude model through API",
-          "stargazerCount": 60587,
+          "stargazerCount": 60593,
           "url": "https://github.com/router-for-me/CLIProxyAPI",
           "language": "Go",
           "languageColor": "#00ADD8",
@@ -835,7 +933,9 @@
             "openai",
             "codex",
             "antigravity"
-          ]
+          ],
+          "recentStars7d": 438,
+          "recentStars30d": 2321
         },
         {
           "nameWithOwner": "geekai-pub/openai-proxy",
@@ -852,7 +952,9 @@
             "proxy",
             "tencent-cloud",
             "stream"
-          ]
+          ],
+          "recentStars7d": 1,
+          "recentStars30d": 1
         },
         {
           "nameWithOwner": "sashabaranov/go-openai",
@@ -869,7 +971,9 @@
             "golang",
             "streaming-api",
             "dall-e"
-          ]
+          ],
+          "recentStars7d": 3,
+          "recentStars30d": 20
         }
       ]
     },
@@ -893,7 +997,9 @@
           "url": "https://github.com/stanford-cs336/lectures",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 19,
+          "recentStars30d": 91
         },
         {
           "nameWithOwner": "stanford-cs336/assignment1-basics",
@@ -904,7 +1010,9 @@
           "url": "https://github.com/stanford-cs336/assignment1-basics",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 25,
+          "recentStars30d": 115
         },
         {
           "nameWithOwner": "stanford-cs336/assignment2-systems",
@@ -915,7 +1023,9 @@
           "url": "https://github.com/stanford-cs336/assignment2-systems",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 3,
+          "recentStars30d": 26
         },
         {
           "nameWithOwner": "datawhalechina/llms-from-scratch-cn",
@@ -932,7 +1042,9 @@
             "llm",
             "rwkv",
             "llms-from-scratch"
-          ]
+          ],
+          "recentStars7d": 4,
+          "recentStars30d": 35
         },
         {
           "nameWithOwner": "mektpoy/ai_infra_learning",
@@ -943,7 +1055,9 @@
           "url": "https://github.com/mektpoy/ai_infra_learning",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 0,
+          "recentStars30d": 0
         },
         {
           "nameWithOwner": "llm2014/llm_benchmark",
@@ -954,7 +1068,9 @@
           "url": "https://github.com/llm2014/llm_benchmark",
           "language": "",
           "languageColor": "#8b949e",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 12,
+          "recentStars30d": 69
         }
       ]
     },
@@ -967,7 +1083,7 @@
       "updatedAt": "2026-12-13T13:23:28Z",
       "url": "https://github.com/stars/SpellingDragon/lists/llm-rl-training-infra",
       "repoCount": 6,
-      "totalStars": 27218,
+      "totalStars": 27219,
       "repos": [
         {
           "nameWithOwner": "OpenRLHF/OpenRLHF",
@@ -984,18 +1100,22 @@
             "large-language-models",
             "raylib",
             "reinforcement-learning-from-human-feedback"
-          ]
+          ],
+          "recentStars7d": 18,
+          "recentStars30d": 83
         },
         {
           "nameWithOwner": "THUDM/slime",
           "name": "slime",
           "owner": "THUDM",
           "description": "slime is an LLM training framework for RL Scaling.",
-          "stargazerCount": 8937,
+          "stargazerCount": 8938,
           "url": "https://github.com/THUDM/slime",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 24,
+          "recentStars30d": 129
         },
         {
           "nameWithOwner": "areal-project/AReaL",
@@ -1012,7 +1132,9 @@
             "machine-learning-systems",
             "mlsys",
             "reinforcement-learning"
-          ]
+          ],
+          "recentStars7d": 16,
+          "recentStars30d": 66
         },
         {
           "nameWithOwner": "agentscope-ai/Trinity-RFT",
@@ -1027,7 +1149,9 @@
             "agent",
             "llm",
             "rlhf"
-          ]
+          ],
+          "recentStars7d": 1,
+          "recentStars30d": 5
         },
         {
           "nameWithOwner": "chrisliu298/awesome-on-policy-distillation",
@@ -1044,7 +1168,9 @@
             "llm",
             "rl",
             "opd"
-          ]
+          ],
+          "recentStars7d": 6,
+          "recentStars30d": 24
         },
         {
           "nameWithOwner": "tile-ai/tilelang-ascend",
@@ -1055,7 +1181,9 @@
           "url": "https://github.com/tile-ai/tilelang-ascend",
           "language": "Python",
           "languageColor": "#3572A5",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 6,
+          "recentStars30d": 18
         }
       ]
     },
@@ -1068,29 +1196,33 @@
       "updatedAt": "2026-12-13T12:44:39Z",
       "url": "https://github.com/stars/SpellingDragon/lists/agent-skills-plugins",
       "repoCount": 5,
-      "totalStars": 381106,
+      "totalStars": 381187,
       "repos": [
         {
           "nameWithOwner": "cursor/plugins",
           "name": "plugins",
           "owner": "cursor",
           "description": "Cursor plugin specification and official plugins",
-          "stargazerCount": 23911,
+          "stargazerCount": 23942,
           "url": "https://github.com/cursor/plugins",
           "language": "TypeScript",
           "languageColor": "#3178c6",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1782,
+          "recentStars30d": 7805
         },
         {
           "nameWithOwner": "mattpocock/skills",
           "name": "skills",
           "owner": "mattpocock",
           "description": "Skills for Real Engineers. Straight from my .agents directory.",
-          "stargazerCount": 346114,
+          "stargazerCount": 346165,
           "url": "https://github.com/mattpocock/skills",
           "language": "Shell",
           "languageColor": "#89e051",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 4896,
+          "recentStars30d": 23104
         },
         {
           "nameWithOwner": "jarrodwatts/x-api-skill",
@@ -1107,7 +1239,9 @@
             "claude",
             "claude-code",
             "skill"
-          ]
+          ],
+          "recentStars7d": 0,
+          "recentStars30d": 0
         },
         {
           "nameWithOwner": "mektpoy/dsh-db-studio",
@@ -1124,14 +1258,16 @@
             "dsh",
             "plugin",
             "sql-client"
-          ]
+          ],
+          "recentStars7d": 0,
+          "recentStars30d": 0
         },
         {
           "nameWithOwner": "Tencent/BrowserSkill",
           "name": "BrowserSkill",
           "owner": "Tencent",
           "description": "Let AI agents use your real, logged-in browser without interrupting your work. CLI + extension for browser automation across any shell-capable AI agent.",
-          "stargazerCount": 11070,
+          "stargazerCount": 11069,
           "url": "https://github.com/Tencent/BrowserSkill",
           "language": "TypeScript",
           "languageColor": "#3178c6",
@@ -1139,7 +1275,9 @@
             "agent",
             "dsh-plugin",
             "browser-use"
-          ]
+          ],
+          "recentStars7d": 124,
+          "recentStars30d": 741
         }
       ]
     },
@@ -1152,14 +1290,14 @@
       "updatedAt": "2026-12-13T13:23:27Z",
       "url": "https://github.com/stars/SpellingDragon/lists/ai-coding-agents-specs",
       "repoCount": 6,
-      "totalStars": 299291,
+      "totalStars": 299338,
       "repos": [
         {
           "nameWithOwner": "microsoft/FreeHand",
           "name": "FreeHand",
           "owner": "microsoft",
           "description": "The bitter lesson, applied to agent harnesses: preset workflows help weaker models but hold frontier ones back. Freehand keeps only one bash tool, a ~200-word prompt, a context the model manages itself, and a meter for context, cost and time, and leaves the rest to the model.",
-          "stargazerCount": 11220,
+          "stargazerCount": 11254,
           "url": "https://github.com/microsoft/FreeHand",
           "language": "Python",
           "languageColor": "#3572A5",
@@ -1169,7 +1307,9 @@
             "ai-agents",
             "cli",
             "coding-agent"
-          ]
+          ],
+          "recentStars7d": 7209,
+          "recentStars30d": 11254
         },
         {
           "nameWithOwner": "PrimeIntellect-ai/prime-agent",
@@ -1180,25 +1320,29 @@
           "url": "https://github.com/PrimeIntellect-ai/prime-agent",
           "language": "Rust",
           "languageColor": "#dea584",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 84,
+          "recentStars30d": 485
         },
         {
           "nameWithOwner": "earendil-works/pi",
           "name": "pi",
           "owner": "earendil-works",
           "description": "AI agent toolkit: unified LLM API, agent loop, TUI, coding agent CLI",
-          "stargazerCount": 126977,
+          "stargazerCount": 126984,
           "url": "https://github.com/earendil-works/pi",
           "language": "TypeScript",
           "languageColor": "#3178c6",
-          "topics": []
+          "topics": [],
+          "recentStars7d": 1139,
+          "recentStars30d": 5452
         },
         {
           "nameWithOwner": "Fission-AI/OpenSpec",
           "name": "OpenSpec",
           "owner": "Fission-AI",
           "description": "Spec-driven development (SDD) for AI coding assistants.",
-          "stargazerCount": 76990,
+          "stargazerCount": 76995,
           "url": "https://github.com/Fission-AI/OpenSpec",
           "language": "TypeScript",
           "languageColor": "#3178c6",
@@ -1208,7 +1352,9 @@
             "context-engineering",
             "engineering",
             "planning"
-          ]
+          ],
+          "recentStars7d": 471,
+          "recentStars30d": 2400
         },
         {
           "nameWithOwner": "QwenLM/qwen-code",
@@ -1225,14 +1371,16 @@
             "ai-agent",
             "ai-coding",
             "cli"
-          ]
+          ],
+          "recentStars7d": 196,
+          "recentStars30d": 1333
         },
         {
           "nameWithOwner": "charmbracelet/crush",
           "name": "crush",
           "owner": "charmbracelet",
           "description": "Glamourous agentic coding for all 💘",
-          "stargazerCount": 29650,
+          "stargazerCount": 29651,
           "url": "https://github.com/charmbracelet/crush",
           "language": "Go",
           "languageColor": "#00ADD8",
@@ -1241,7 +1389,9 @@
             "ai",
             "llms",
             "ravishing"
-          ]
+          ],
+          "recentStars7d": 389,
+          "recentStars30d": 680
         }
       ]
     }
