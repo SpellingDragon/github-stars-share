@@ -62,6 +62,8 @@ const I18N = {
     exportHtmlBtn: "导出 HTML",
     exportJsonBtn: "导出 JSON",
     openSettingsBtn: "配置 Token / 代理",
+    stageFetching: "正在抓取 GitHub Stars 数据...",
+    stageEmpty: "尚未生成预览 — 请在上方配置 Token 或代理，或点击示例预设体验",
   },
   en: {
     brandTitle: "GitHub Stars Share Card Studio",
@@ -104,6 +106,8 @@ const I18N = {
     exportHtmlBtn: "Export HTML",
     exportJsonBtn: "Export JSON",
     openSettingsBtn: "Configure Token / Proxy",
+    stageFetching: "Fetching GitHub Stars data...",
+    stageEmpty: "No preview loaded — configure Token/Proxy above or pick a Demo preset",
   },
 };
 
@@ -186,7 +190,11 @@ function applyLanguage() {
   els.langToggleBtn.textContent = state.lang === "zh" ? "EN" : "中文";
   els.generateBtn.textContent = state.busy ? t.generatingBtn : t.generateBtn;
   localStorage.setItem(STORAGE_KEYS.lang, state.lang);
-  if (state.data) renderCurrentCard();
+  if (state.data) {
+    renderCurrentCard();
+  } else {
+    els.stageMetaLeft.textContent = state.busy ? t.stageFetching : t.stageEmpty;
+  }
 }
 
 function setBanner(kind, text, showSettingsButton = false) {
@@ -527,6 +535,9 @@ async function generateFromInput(rawInput) {
     }
   } catch (err) {
     setBanner("is-error", err.message, true);
+    if (!els.tokenInput.value.trim()) {
+      els.settingsDetails.open = true;
+    }
   } finally {
     state.busy = false;
     els.generateBtn.disabled = false;
