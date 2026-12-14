@@ -1,0 +1,85 @@
+{
+  "user": {
+    "login": "sindresorhus",
+    "name": "Sindre Sorhus",
+    "bio": "Full-Time Open-Sourcerer. Focused on Swift & JavaScript. Makes macOS apps, CLI tools, npm packages.",
+    "avatarUrl": "https://avatars.githubusercontent.com/u/170270?u=34acd557a042ac478d273a4621570cadb6b0bd89&v=4&s=200",
+    "avatarDataUri": "",
+    "url": "https://github.com/sindresorhus",
+    "starsUrl": "https://github.com/sindresorhus?tab=stars",
+    "followers": 85797,
+    "totalStarred": 2935
+  },
+  "lists": [
+    {
+      "id": "UL_kwDOAAKZHs02Zg",
+      "name": "My open-source apps",
+      "slug": "my-open-source-apps",
+      "description": "",
+      "isPrivate": false,
+      "updatedAt": "2021-12-06T00:39:55Z",
+      "url": "https://github.com/stars/sindresorhus/lists/my-open-source-apps",
+      "repoCount": 3,
+      "totalStars": 9437,
+      "repos": [
+        {
+          "nameWithOwner": "wulkano/Plug",
+          "name": "Plug",
+          "owner": "wulkano",
+          "description": "macOS app for Hype Machine",
+          "stargazerCount": 232,
+          "url": "https://github.com/wulkano/Plug",
+          "language": "Swift",
+          "languageColor": "#F05138",
+          "topics": [
+            "hype-machine",
+            "macos-app",
+            "macos",
+            "music-player",
+            "music"
+          ],
+          "recentStars7d": 0,
+          "recentStars30d": 2
+        },
+        {
+          "nameWithOwner": "sindresorhus/Gifski",
+          "name": "Gifski",
+          "owner": "sindresorhus",
+          "description": "🌈 Convert videos to high-quality GIFs on your Mac",
+          "stargazerCount": 8629,
+          "url": "https://github.com/sindresorhus/Gifski",
+          "language": "Swift",
+          "languageColor": "#F05138",
+          "topics": [
+            "gifski",
+            "gif",
+            "gif-animation",
+            "video",
+            "converter"
+          ],
+          "recentStars7d": 9,
+          "recentStars30d": 29
+        },
+        {
+          "nameWithOwner": "sindresorhus/Blear",
+          "name": "Blear",
+          "owner": "sindresorhus",
+          "description": "iOS app that transforms your photos into stunning blurry wallpapers for your device",
+          "stargazerCount": 576,
+          "url": "https://github.com/sindresorhus/Blear",
+          "language": "Swift",
+          "languageColor": "#F05138",
+          "topics": [
+            "ios",
+            "ios-app",
+            "objective-c",
+            "iphone",
+            "ipad"
+          ],
+          "recentStars7d": 0,
+          "recentStars30d": 1
+        }
+      ]
+    }
+  ]
+}

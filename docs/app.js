@@ -13,19 +13,32 @@ import {
   clearUnavailableTrendEntries,
   countReadyTrendRepos,
   countUniqueRepos,
-  estimateTrendQueueEtaMs,
-  fetchViaHtmlOrRest,
+  createTaskState,
+  createTaskStateFromData,
+  exportTaskStateFile,
+  fetchAvatarAsDataUri,
   getCachedUnavailableRepoSet,
-  getPendingTrendRepoNames,
   hydrateRecentStarsFromCache,
-  listUrlCacheEntries,
+  listTaskStates,
+  parseImportedPayload,
   parseStarsInput,
-  patchUrlCacheEntry,
-  readPersistedRateLimit,
-  readUrlCacheEntry,
-  runRecentStarsQueue,
-  writeUrlCacheEntry,
+  patchTaskState,
+  readTaskState,
+  recomputeTaskEta,
+  runDualQueueTask,
+  stopSourceProbingKeepCurrentData,
+  writeTaskState,
 } from "./github-client.js";
+import {
+  buildGalleryExportBundle,
+  buildGalleryShareUrl,
+  buildSnapshotShareUrl,
+  decodeShareSnapshot,
+  encodeShareSnapshot,
+  fetchGalleryEntryData,
+  fetchGalleryIndex,
+  readSnapshotTokenFromLocation,
+} from "./snapshot.js";
 
 const STORAGE_KEYS = {
   uiTheme: "gh_stars_share_ui_theme",
@@ -39,11 +52,10 @@ const I18N = {
     brandSub: "输入任意 GitHub Stars / Star List 链接，一键生成高清双主题图谱与专题分享卡",
     urlPlaceholder: "输入任意 GitHub Stars 链接，如 https://github.com/stars/SpellingDragon/lists/go-chinese-nlp 或 https://github.com/octocat?tab=stars",
     generateBtn: "生成宣传图",
-    generatingBtn: "抓取中...",
     presetsLabel: "示例快速体验：",
     presetDemo: "内置全量示例 (@SpellingDragon)",
     presetSingleList: "单专题演示 (go-chinese-nlp)",
-    importJsonBtn: "导入 stars-data.json",
+    importJsonBtn: "导入 JSON / 状态文件",
     modeLabel: "视图模式",
     modeOverview: "总览图谱",
     modeList: "专题卡片",
@@ -67,29 +79,45 @@ const I18N = {
     maxReposAll: "全部",
     qrOverrideLabel: "自定义二维码链接（可选）",
     qrOverridePlaceholder: "留空默认当前清单/Stars地址",
-    exportPngBtn: "下载当前 PNG (2x)",
+    shareSnapshotBtn: "公开分享链接",
+    exportPngBtn: "下载 PNG (2x)",
     exportZipBtn: "批量导出 ZIP",
     exportHtmlBtn: "导出 HTML",
     exportJsonBtn: "导出 JSON",
     pauseTrendsBtn: "暂停队列",
     loadTrendsBtn: "继续队列",
-    startTrendsBtn: "按队列抓取趋势",
+    keepFallbackBtn: "保留当前结果",
     refreshUrlBtn: "刷新列表",
-    recentCacheLabel: "本地缓存切换：",
+    exportStateBtn: "导出状态文件",
+    saveCacheBtn: "保存到本地缓存",
+    q1Title: "队列一 · 列表抓取",
+    q2Title: "队列二 · 仓库趋势",
+    galleryTitle: "精选画廊 Showcase",
+    gallerySub: "免 Token 直接查看公开发布与缓存快照作品（支持短链分享）",
+    shareModalTitle: "公开分享当前宣传图",
+    shareModalSub: "生成的链接自包含当前渲染数据（含仅本地缓存/部分排队/导入数据），任何访客免 Token 打开即看完全一致的画面。",
+    shareScopeFull: "完整数据快照",
+    shareScopeCurrent: "轻量视图快照",
+    copyLinkBtn: "复制分享链接",
+    openLinkBtn: "新窗口查看",
+    galleryContributeTitle: "投稿到静态精选画廊（获取 ?gallery=... 永久短链）",
+    galleryContributeHint: "导出数据 JSON 并添加到仓库 docs/gallery/index.json 后，即可对全网提供极短的永久画廊访问链接。",
+    downloadGalleryJsonBtn: "下载画廊数据 JSON",
+    copyGalleryEntryBtn: "复制 index.json 条目",
+    recentCacheLabel: "本地缓存与排队任务：",
     clearCacheBtn: "清空缓存",
-    stageFetching: "正在抓取 GitHub Stars 数据...",
-    stageEmpty: "尚未生成预览 — 请输入上方 GitHub Stars 链接或点击示例预设体验",
+    stageFetching: "任务已入队，正在拉取 GitHub Stars 数据...",
+    stageEmpty: "尚未生成预览 — 请输入上方 GitHub Stars 链接、选择画廊作品或点击示例预设",
   },
   en: {
     brandTitle: "GitHub Stars Share Card Studio",
     brandSub: "Paste any GitHub Stars or Star List URL to generate Retina overview & list cards with QR codes",
     urlPlaceholder: "Paste any GitHub Stars URL, e.g. https://github.com/stars/SpellingDragon/lists/go-chinese-nlp or https://github.com/octocat?tab=stars",
     generateBtn: "Generate",
-    generatingBtn: "Fetching...",
     presetsLabel: "Quick presets:",
     presetDemo: "Built-in Demo (@SpellingDragon)",
     presetSingleList: "Single List (go-chinese-nlp)",
-    importJsonBtn: "Import stars-data.json",
+    importJsonBtn: "Import JSON / State",
     modeLabel: "View Mode",
     modeOverview: "Overview Atlas",
     modeList: "List Card",
@@ -113,29 +141,50 @@ const I18N = {
     maxReposAll: "All",
     qrOverrideLabel: "QR URL Override (Optional)",
     qrOverridePlaceholder: "Defaults to current list or Stars URL",
+    shareSnapshotBtn: "Share Public Link",
     exportPngBtn: "Download PNG (2x)",
     exportZipBtn: "Export All ZIP",
     exportHtmlBtn: "Export HTML",
     exportJsonBtn: "Export JSON",
-    pauseTrendsBtn: "Pause Queue",
-    loadTrendsBtn: "Resume Queue",
-    startTrendsBtn: "Fetch Trends Queue",
+    pauseTrendsBtn: "Pause Queues",
+    loadTrendsBtn: "Resume Queues",
+    keepFallbackBtn: "Keep Fallback Result",
     refreshUrlBtn: "Refresh",
-    recentCacheLabel: "Cached URLs:",
+    exportStateBtn: "Export State File",
+    saveCacheBtn: "Save to Local Cache",
+    q1Title: "Queue 1 · List Fetch",
+    q2Title: "Queue 2 · Repo Trends",
+    galleryTitle: "Showcase Gallery",
+    gallerySub: "Open published & cache-snapshot cards without any token (short-link ready)",
+    shareModalTitle: "Share Public Card Snapshot",
+    shareModalSub: "The link embeds current card data (including local-cache-only, queued, or imported versions) so anyone can view the exact card without a token.",
+    shareScopeFull: "Full Data Snapshot",
+    shareScopeCurrent: "Compact View Snapshot",
+    copyLinkBtn: "Copy Share Link",
+    openLinkBtn: "Open in New Tab",
+    galleryContributeTitle: "Add to Static Showcase Gallery (for ?gallery=... short link)",
+    galleryContributeHint: "Download the JSON file and append the entry below to docs/gallery/index.json for a short permanent URL.",
+    downloadGalleryJsonBtn: "Download Gallery JSON",
+    copyGalleryEntryBtn: "Copy index.json Entry",
+    recentCacheLabel: "Cached Tasks & URLs:",
     clearCacheBtn: "Clear Cache",
-    stageFetching: "Fetching GitHub Stars data...",
-    stageEmpty: "No preview loaded — paste a GitHub Stars URL above or pick a Demo preset",
+    stageFetching: "Task queued, fetching GitHub Stars data...",
+    stageEmpty: "No preview loaded — paste a GitHub Stars URL, pick a gallery card, or try a Demo preset",
   },
 };
 
 const state = {
   data: null,
+  viewSource: "demo",
   sourceLabel: "Built-in Demo",
   partialNotice: "",
-  sessionKind: "demo",
   currentTargetKey: "preset:demo",
   currentParsed: null,
-  fromUrlCache: false,
+  fromLocalCache: false,
+  activeGalleryId: "",
+  snapshotMeta: null,
+  galleryItems: [],
+  shareScope: "full",
   mode: "overview",
   selectedListSlug: "",
   cardTheme: "light",
@@ -145,15 +194,12 @@ const state = {
   qrOverride: "",
   uiTheme: localStorage.getItem(STORAGE_KEYS.uiTheme) || "light",
   lang: localStorage.getItem(STORAGE_KEYS.lang) || "zh",
-  busy: false,
   exportBusy: false,
-  fetchController: null,
   requestSeq: 0,
-  trendQueue: {
+  taskRunner: {
     controller: null,
     countdownTimer: null,
-    snapshot: null,
-    paused: false,
+    task: null,
   },
 };
 
@@ -172,7 +218,23 @@ const els = {
   statusActions: $("status-actions"),
   pauseTrendsBtn: $("pause-trends-btn"),
   loadTrendsBtn: $("load-trends-btn"),
+  keepFallbackBtn: $("keep-fallback-btn"),
   refreshUrlBtn: $("refresh-url-btn"),
+  exportStateBtn: $("export-state-btn"),
+  saveCacheBtn: $("save-cache-btn"),
+  queueDetailPanel: $("queue-detail-panel"),
+  q1Title: $("q1-title"),
+  q1Badge: $("q1-badge"),
+  q1Bar: $("q1-bar"),
+  q1Meta: $("q1-meta"),
+  q2Title: $("q2-title"),
+  q2Badge: $("q2-badge"),
+  q2Bar: $("q2-bar"),
+  q2Meta: $("q2-meta"),
+  queueEtaFoot: $("queue-eta-foot"),
+  galleryDetails: $("gallery-details"),
+  galleryCountPill: $("gallery-count-pill"),
+  galleryGrid: $("gallery-grid"),
   modeSeg: $("mode-seg"),
   listSelectWrap: $("list-select-wrap"),
   listSelect: $("list-select"),
@@ -184,6 +246,7 @@ const els = {
   maxReposSelect: $("max-repos-select"),
   qrOverrideInput: $("qr-override-input"),
   listPillsRow: $("list-pills-row"),
+  shareSnapshotBtn: $("share-snapshot-btn"),
   exportPngBtn: $("export-png-btn"),
   exportZipBtn: $("export-zip-btn"),
   exportHtmlBtn: $("export-html-btn"),
@@ -194,6 +257,17 @@ const els = {
   previewScaler: $("preview-scaler"),
   previewStyle: $("preview-card-style"),
   previewRoot: $("preview-card-root"),
+  shareModal: $("share-modal"),
+  shareModalClose: $("share-modal-close"),
+  shareScopeSeg: $("share-scope-seg"),
+  shareSizeBadge: $("share-size-badge"),
+  shareLinkInput: $("share-link-input"),
+  copyShareLinkBtn: $("copy-share-link-btn"),
+  openShareLinkBtn: $("open-share-link-btn"),
+  shareLinkHint: $("share-link-hint"),
+  downloadGalleryJsonBtn: $("download-gallery-json-btn"),
+  copyGalleryEntryBtn: $("copy-gallery-entry-btn"),
+  galleryEntryPreview: $("gallery-entry-preview"),
   exportOffscreen: $("export-offscreen"),
   uiThemeBtn: $("ui-theme-btn"),
   langToggleBtn: $("lang-toggle-btn"),
@@ -203,55 +277,6 @@ function applyUiTheme() {
   document.documentElement.setAttribute("data-ui-theme", state.uiTheme);
   els.uiThemeBtn.textContent = state.uiTheme === "dark" ? "UI: Dark" : "UI: Light";
   localStorage.setItem(STORAGE_KEYS.uiTheme, state.uiTheme);
-}
-
-function renderDemoBanner() {
-  if (!state.data?.user?.login) return;
-  const nonEmpty = getSortedNonEmptyLists();
-  setBanner(
-    "is-ok",
-    state.lang === "en"
-      ? `Loaded built-in demo @${state.data.user.login} (${nonEmpty.length} public lists); paste any Stars URL above to generate.`
-      : `已加载内置示例 @${state.data.user.login}（${nonEmpty.length} 个公开清单）；输入任意 Stars 链接即可生成新图。`
-  );
-}
-
-function applyLanguage() {
-  const t = I18N[state.lang] || I18N.zh;
-  for (const node of document.querySelectorAll("[data-i18n]")) {
-    const key = node.getAttribute("data-i18n");
-    if (t[key]) node.textContent = t[key];
-  }
-  for (const node of document.querySelectorAll("[data-i18n-placeholder]")) {
-    const key = node.getAttribute("data-i18n-placeholder");
-    if (t[key]) node.setAttribute("placeholder", t[key]);
-  }
-  els.langToggleBtn.textContent = state.lang === "zh" ? "EN" : "中文";
-  els.generateBtn.textContent = state.busy ? t.generatingBtn : t.generateBtn;
-  localStorage.setItem(STORAGE_KEYS.lang, state.lang);
-  if (state.data) {
-    renderCurrentCard();
-  } else {
-    els.stageMetaLeft.textContent = state.busy ? t.stageFetching : t.stageEmpty;
-  }
-  renderRecentCacheBar();
-  if (state.trendQueue.snapshot) {
-    renderTrendQueueBanner();
-  } else if (state.data && (state.sessionKind === "demo" || state.sessionKind === "demo-list")) {
-    renderDemoBanner();
-  }
-}
-
-function setBanner(kind, text, opts = {}) {
-  const { showPauseTrends = false, showLoadTrends = false, showRefreshUrl = false, loadLabel = "" } = opts || {};
-  els.statusBanner.classList.remove("studio-hidden", "is-ok", "is-warn", "is-error");
-  if (kind) els.statusBanner.classList.add(kind);
-  els.statusText.textContent = text;
-  if (loadLabel) els.loadTrendsBtn.textContent = loadLabel;
-  els.pauseTrendsBtn.classList.toggle("studio-hidden", !showPauseTrends);
-  els.loadTrendsBtn.classList.toggle("studio-hidden", !showLoadTrends);
-  els.refreshUrlBtn.classList.toggle("studio-hidden", !showRefreshUrl);
-  els.statusActions.classList.toggle("studio-hidden", !showPauseTrends && !showLoadTrends && !showRefreshUrl);
 }
 
 function formatDuration(ms, lang) {
@@ -284,8 +309,8 @@ function formatClockTime(epochMs, lang) {
   return lang === "en" ? `${m}-${d} ${hh}:${mm}` : `${m}-${d} ${hh}:${mm}`;
 }
 
-function formatCountdown(resetSec) {
-  const secLeft = Math.max(0, Math.ceil((resetSec || 0) - Date.now() / 1000));
+function formatSecCountdown(targetMs) {
+  const secLeft = Math.max(0, Math.ceil((Number(targetMs || 0) - Date.now()) / 1000));
   const hours = Math.floor(secLeft / 3600);
   const mins = Math.floor((secLeft % 3600) / 60);
   const secs = secLeft % 60;
@@ -294,33 +319,388 @@ function formatCountdown(resetSec) {
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
-function clearQueueCountdown() {
-  if (state.trendQueue.countdownTimer) {
-    clearInterval(state.trendQueue.countdownTimer);
-    state.trendQueue.countdownTimer = null;
+function setBanner(kind, text, opts = {}) {
+  const {
+    showPauseTrends = false,
+    showLoadTrends = false,
+    showKeepFallback = false,
+    showRefreshUrl = false,
+    showExportState = false,
+    showSaveCache = false,
+    loadLabel = "",
+  } = opts || {};
+
+  els.statusBanner.classList.remove("studio-hidden", "is-ok", "is-warn", "is-error");
+  if (kind) els.statusBanner.classList.add(kind);
+  els.statusText.textContent = text;
+  if (loadLabel) els.loadTrendsBtn.textContent = loadLabel;
+  else els.loadTrendsBtn.textContent = (I18N[state.lang] || I18N.zh).loadTrendsBtn;
+
+  els.pauseTrendsBtn.classList.toggle("studio-hidden", !showPauseTrends);
+  els.loadTrendsBtn.classList.toggle("studio-hidden", !showLoadTrends);
+  els.keepFallbackBtn.classList.toggle("studio-hidden", !showKeepFallback);
+  els.refreshUrlBtn.classList.toggle("studio-hidden", !showRefreshUrl);
+  els.exportStateBtn.classList.toggle("studio-hidden", !showExportState);
+  els.saveCacheBtn.classList.toggle("studio-hidden", !showSaveCache);
+
+  const anyAction =
+    showPauseTrends || showLoadTrends || showKeepFallback || showRefreshUrl || showExportState || showSaveCache;
+  els.statusActions.classList.toggle("studio-hidden", !anyAction);
+}
+
+function clearCountdownTimer() {
+  if (state.taskRunner.countdownTimer) {
+    clearInterval(state.taskRunner.countdownTimer);
+    state.taskRunner.countdownTimer = null;
   }
 }
 
-function ensureQueueCountdown() {
-  if (state.trendQueue.countdownTimer) return;
-  state.trendQueue.countdownTimer = setInterval(() => {
-    if (state.trendQueue.snapshot?.phase === "waiting_reset" && !state.trendQueue.paused) {
-      renderTrendQueueBanner();
-    } else {
-      clearQueueCountdown();
-    }
-  }, 1000);
+function syncCountdownTimer(task) {
+  const sq = task?.sourceQueue;
+  const rq = task?.repoQueue;
+  const needsTick =
+    Boolean(task) &&
+    !task.paused &&
+    task.status !== "completed" &&
+    task.status !== "not_found" &&
+    (sq?.status === "waiting_retry" ||
+      sq?.status === "waiting_reset" ||
+      rq?.status === "waiting_reset" ||
+      rq?.status === "waiting_retry" ||
+      Number(sq?.nextRetryAt || 0) > Date.now() ||
+      Number(rq?.nextRetryAt || 0) > Date.now());
+
+  if (needsTick && !state.taskRunner.countdownTimer) {
+    state.taskRunner.countdownTimer = setInterval(() => {
+      if (state.viewSource !== "task" || !state.taskRunner.task) {
+        clearCountdownTimer();
+        return;
+      }
+      recomputeTaskEta(state.taskRunner.task);
+      renderTaskStatusUI();
+    }, 1000);
+  } else if (!needsTick) {
+    clearCountdownTimer();
+  }
 }
 
-function stopTrendQueue({ resetSnapshot = true } = {}) {
-  if (state.trendQueue.controller) {
-    state.trendQueue.controller.abort();
-    state.trendQueue.controller = null;
+function stopActiveTaskRunner({ clearTask = true } = {}) {
+  if (state.taskRunner.controller) {
+    state.taskRunner.controller.abort();
+    state.taskRunner.controller = null;
   }
-  clearQueueCountdown();
-  if (resetSnapshot) {
-    state.trendQueue.snapshot = null;
-    state.trendQueue.paused = false;
+  clearCountdownTimer();
+  if (clearTask) {
+    state.taskRunner.task = null;
+  }
+}
+
+function renderDemoBanner() {
+  if (!state.data?.user?.login) return;
+  els.queueDetailPanel.classList.add("studio-hidden");
+  const nonEmpty = getSortedNonEmptyLists();
+  setBanner(
+    "is-ok",
+    state.lang === "en"
+      ? `Loaded built-in demo @${state.data.user.login} (${nonEmpty.length} public lists); paste any Stars URL above or browse the Showcase Gallery.`
+      : `已加载内置示例 @${state.data.user.login}（${nonEmpty.length} 个公开清单）；输入任意 Stars 链接即可排队生成，或直接浏览下方精选画廊。`
+  );
+}
+
+function renderSnapshotBanner() {
+  if (!state.data?.user?.login) return;
+  els.queueDetailPanel.classList.add("studio-hidden");
+  const isEn = state.lang === "en";
+  const login = state.data.user.login;
+  const meta = state.snapshotMeta || {};
+  const timeText = meta.capturedAt ? formatClockTime(meta.capturedAt, state.lang) : "";
+  const trimmedNote = meta.trimmed
+    ? isEn
+      ? " (compact view snapshot)"
+      : "（轻量视图快照）"
+    : "";
+  const msg = isEn
+    ? `Viewing public snapshot for @${login}${trimmedNote}${timeText ? ` · Captured ${timeText}` : ""} · Works for anyone without a GitHub token.`
+    : `正在查看公开分享快照 @${login}${trimmedNote}${timeText ? ` · 生成于 ${timeText}` : ""} · 含本地缓存快照数据，全网免 Token 均可直接查看。`;
+  setBanner("is-ok", msg, { showSaveCache: true });
+}
+
+function renderGalleryBanner() {
+  if (!state.data?.user?.login) return;
+  els.queueDetailPanel.classList.add("studio-hidden");
+  const isEn = state.lang === "en";
+  const item = state.galleryItems.find((x) => x.id === state.activeGalleryId);
+  const title = item ? (isEn ? item.titleEn || item.title : item.title) : `@${state.data.user.login}`;
+  const msg = isEn
+    ? `Showcase Gallery · ${title} · Static cached snapshot ready to share or export.`
+    : `精选画廊 · ${title} · 静态快照秒开加载（支持切换主题/排序、下载 2x PNG 或保存至本地缓存）。`;
+  setBanner("is-ok", msg, { showSaveCache: true });
+}
+
+function renderTaskStatusUI() {
+  if (state.viewSource === "snapshot") {
+    clearCountdownTimer();
+    renderSnapshotBanner();
+    return;
+  }
+  if (state.viewSource === "gallery") {
+    clearCountdownTimer();
+    renderGalleryBanner();
+    return;
+  }
+  if (state.viewSource === "demo" || state.viewSource === "demo-list") {
+    clearCountdownTimer();
+    renderDemoBanner();
+    return;
+  }
+
+  const task = state.taskRunner.task;
+  if (!task) {
+    els.queueDetailPanel.classList.add("studio-hidden");
+    return;
+  }
+
+  const isEn = state.lang === "en";
+  const nowMs = Date.now();
+  const sq = task.sourceQueue;
+  const rq = task.repoQueue;
+  const eta = task.eta || recomputeTaskEta(task, nowMs);
+  const login = task.data?.user?.login || task.parsed?.username || "";
+  const totalUnique = task.data ? countUniqueRepos(task.data) : 0;
+  const readyCount = task.data ? countReadyTrendRepos(task.data) : 0;
+  const unavailableCount = task.data ? getCachedUnavailableRepoSet(task.data, nowMs).size : 0;
+  const pendingReposCount = rq.pendingRepos.length;
+
+  const canRefresh = task.targetKey && !task.targetKey.startsWith("import:");
+  const hasExportableData = Boolean(task.data?.user?.login);
+  const hasFallbackAndStillProbing =
+    (task.data?.lists || []).some((l) => l.isFallbackStarred && (l.repos || []).length > 0) &&
+    sq.items.some((it) => it.kind === "user_tab" || it.kind === "list_page");
+
+  const etaRemMs = Math.max(0, Number(eta?.estimatedCompletionAt || nowMs) - nowMs);
+  const etaDurStr = formatDuration(etaRemMs, state.lang);
+  const etaClockStr = formatClockTime(eta?.estimatedCompletionAt || nowMs, state.lang);
+  const etaSuffix =
+    task.status === "completed" || task.status === "not_found" || etaRemMs <= 0
+      ? ""
+      : isEn
+        ? ` · ETA ~${etaDurStr} (~${etaClockStr}${eta?.confidence === "initial" ? ", calibrating" : ""})`
+        : ` · 预计 ${etaDurStr}后完成（约 ${etaClockStr}${eta?.confidence === "initial" ? "，抓取目录后将校准" : ""}）`;
+
+  const restoredPrefix = state.fromLocalCache
+    ? isEn
+      ? `Resumed @${login} from cached state · `
+      : `已识别并恢复 @${login} 缓存状态 · `
+    : `@${login} · `;
+
+  if (task.status === "not_found") {
+    setBanner("is-error", sq.lastError || `GitHub target not found: @${login}`, {
+      showRefreshUrl: canRefresh,
+      showExportState: hasExportableData,
+    });
+  } else if (task.status === "completed") {
+    const noticePrefix = task.partialNotice ? `${task.partialNotice} · ` : "";
+    setBanner(
+      task.partialNotice ? "is-warn" : "is-ok",
+      isEn
+        ? `${restoredPrefix}${noticePrefix}Completed all queues (${readyCount}/${totalUnique} repo trends ready${unavailableCount ? `, ${unavailableCount} unavailable` : ""}).`
+        : `${restoredPrefix}${noticePrefix}双队列全部消费完成（${readyCount}/${totalUnique} 个仓库趋势就绪${unavailableCount ? `，无历史记录 ${unavailableCount}` : ""}）。`,
+      {
+        showRefreshUrl: canRefresh,
+        showExportState: true,
+      }
+    );
+  } else if (task.paused) {
+    setBanner(
+      "is-warn",
+      isEn
+        ? `${restoredPrefix}Queues paused (List ${sq.completedCount}/${sq.totalPlanned} · Trends ${readyCount}/${totalUnique}${etaSuffix}).`
+        : `${restoredPrefix}双队列已暂停（队列一 ${sq.completedCount}/${sq.totalPlanned} · 队列二 ${readyCount}/${totalUnique}${etaSuffix}）。`,
+      {
+        showLoadTrends: sq.items.length > 0 || pendingReposCount > 0,
+        showKeepFallback: hasFallbackAndStillProbing,
+        showRefreshUrl: canRefresh,
+        showExportState: true,
+      }
+    );
+  } else if (task.status === "waiting") {
+    const waitTarget = Math.min(
+      ...[sq.nextRetryAt, rq.nextRetryAt].filter((t) => Number(t) > nowMs),
+      Number(eta?.estimatedCompletionAt || nowMs + 60_000)
+    );
+    const cd = formatSecCountdown(waitTarget);
+    const isRateWait = sq.status === "waiting_reset" || rq.status === "waiting_reset";
+    const msg = isEn
+      ? `${restoredPrefix}${isRateWait ? "GitHub REST rate limit reached" : "Upstream proxy retry scheduled"}, auto-resuming in ${cd}${etaSuffix}.`
+      : `${restoredPrefix}${isRateWait ? "匿名 API 额度等待重置" : "公共代理波动排队退避中"}（${cd} 后自动续消费）${etaSuffix}。`;
+    setBanner("is-warn", msg, {
+      showPauseTrends: true,
+      showKeepFallback: hasFallbackAndStillProbing,
+      showRefreshUrl: canRefresh,
+      showExportState: true,
+    });
+  } else {
+    const msg = isEn
+      ? `${restoredPrefix}Consuming queues (Lists ${sq.completedCount}/${sq.totalPlanned} · Trends ${readyCount}/${totalUnique}${etaSuffix}).`
+      : `${restoredPrefix}排队消费中（队列一 ${sq.completedCount}/${sq.totalPlanned} · 队列二 ${readyCount}/${totalUnique}${etaSuffix}）。`;
+    setBanner("", msg, {
+      showPauseTrends: true,
+      showKeepFallback: hasFallbackAndStillProbing,
+      showRefreshUrl: canRefresh,
+      showExportState: true,
+    });
+  }
+
+  // Render dual-queue breakdown panel
+  els.queueDetailPanel.classList.remove("studio-hidden");
+  const q1Pct =
+    sq.status === "done"
+      ? 100
+      : sq.totalPlanned > 0
+        ? Math.min(99, Math.round((sq.completedCount * 100) / sq.totalPlanned))
+        : 0;
+  els.q1Bar.style.width = `${q1Pct}%`;
+  els.q1Bar.className = `studio-progress-fill ${sq.status === "done" ? "is-ok" : sq.status === "waiting_retry" || sq.status === "waiting_reset" ? "is-warn" : ""}`;
+  els.q1Badge.className = `studio-queue-badge ${sq.status === "done" ? "is-ok" : sq.status === "running" ? "is-running" : sq.status === "waiting_retry" || sq.status === "waiting_reset" ? "is-warn" : ""}`;
+
+  const q1StatusText = {
+    queued: isEn ? "Queued" : "排队中",
+    running: isEn ? "Fetching" : "抓取中",
+    waiting_retry: isEn ? `Retry ${formatSecCountdown(sq.nextRetryAt)}` : `等待重试 ${formatSecCountdown(sq.nextRetryAt)}`,
+    waiting_reset: isEn ? `Reset ${formatSecCountdown(sq.nextRetryAt)}` : `等待重置 ${formatSecCountdown(sq.nextRetryAt)}`,
+    paused: isEn ? "Paused" : "已暂停",
+    done: isEn ? "Done" : "已完成",
+    not_found: isEn ? "Not Found" : "未找到",
+  }[sq.status] || sq.status;
+  els.q1Badge.textContent = `${q1StatusText} · ${sq.completedCount}/${sq.totalPlanned}`;
+
+  const nextQ1Item = sq.items[0];
+  if (sq.status === "done") {
+    const listNum = (task.data?.lists || []).filter((l) => (l.repos || []).length > 0).length;
+    els.q1Meta.textContent = isEn
+      ? `Fetched ${listNum} list(s), forwarded ${totalUnique} unique repo(s) into Queue 2.`
+      : `已抓取 ${listNum} 个清单，并已将全部 ${totalUnique} 个去重仓库送入队列二。`;
+  } else if (sq.status === "not_found") {
+    els.q1Meta.textContent = sq.lastError || (isEn ? "Target not found." : "未找到目标账号或清单。");
+  } else if (sq.lastError && (sq.status === "waiting_retry" || sq.status === "waiting_reset")) {
+    els.q1Meta.textContent = isEn
+      ? `Last notice: ${sq.lastError} (${sq.items.length} request(s) queued; retrying automatically)`
+      : `最近状态：${sq.lastError}（剩余 ${sq.items.length} 个请求，将自动继续消费）`;
+  } else {
+    const itemDesc = nextQ1Item ? nextQ1Item.listSlug || nextQ1Item.username : "";
+    els.q1Meta.textContent = isEn
+      ? `Pending ${sq.items.length} request(s)${itemDesc ? ` · Next: ${itemDesc}` : ""} · Feeding repos into Queue 2`
+      : `队列剩余 ${sq.items.length} 个请求${itemDesc ? ` · 下一项: ${itemDesc}` : ""} · 消费后自动送入队列二`;
+  }
+
+  const processedQ2 = readyCount + unavailableCount;
+  const q2Denom = Math.max(totalUnique, processedQ2 + pendingReposCount);
+  const q2Completed = task.status === "completed" || (rq.status === "done" && sq.status === "done");
+  const q2Pct = q2Completed
+    ? 100
+    : q2Denom > 0
+      ? Math.min(99, Math.round((processedQ2 * 100) / q2Denom))
+      : 0;
+  els.q2Bar.style.width = `${q2Pct}%`;
+  els.q2Bar.className = `studio-progress-fill ${q2Completed ? "is-ok" : rq.status === "waiting_reset" || rq.status === "waiting_retry" ? "is-warn" : ""}`;
+  els.q2Badge.className = `studio-queue-badge ${q2Completed ? "is-ok" : rq.status === "running" ? "is-running" : rq.status === "waiting_reset" || rq.status === "waiting_retry" ? "is-warn" : ""}`;
+
+  const q2StatusText = {
+    idle: isEn ? "Waiting Q1" : "待送入",
+    waiting_source: isEn ? "Waiting Q1" : "等待新列表",
+    queued: isEn ? "Queued" : "排队中",
+    running: isEn ? "Fetching" : "拉取中",
+    waiting_reset: isEn ? `Reset ${formatSecCountdown(rq.nextRetryAt)}` : `等待额度 ${formatSecCountdown(rq.nextRetryAt)}`,
+    waiting_retry: isEn ? `Retry ${formatSecCountdown(rq.nextRetryAt)}` : `重试等待 ${formatSecCountdown(rq.nextRetryAt)}`,
+    paused: isEn ? "Paused" : "已暂停",
+    done: isEn ? "Done" : "已完成",
+  }[rq.status] || rq.status;
+  els.q2Badge.textContent = `${q2StatusText} · ${readyCount}/${q2Denom}`;
+
+  const quotaStr =
+    eta?.quotaRemaining !== null && eta?.quotaRemaining !== undefined
+      ? `${eta.quotaRemaining}/${eta.quotaLimit || 60}`
+      : `?/${eta?.quotaLimit || 60}`;
+  if (rq.status === "done" && sq.status === "done") {
+    els.q2Meta.textContent = isEn
+      ? `All ${totalUnique} repos processed (ready ${readyCount}${unavailableCount ? `, unavailable ${unavailableCount}` : ""}).`
+      : `全部 ${totalUnique} 个仓库处理完成（已就绪 ${readyCount}${unavailableCount ? `，无历史记录 ${unavailableCount}` : ""}）。`;
+  } else if (rq.status === "waiting_reset") {
+    els.q2Meta.textContent = isEn
+      ? `Quota ${quotaStr} · Resuming automatically in ${formatSecCountdown(rq.nextRetryAt)} (${pendingReposCount} queued).`
+      : `匿名额度 ${quotaStr} · ${formatSecCountdown(rq.nextRetryAt)} 后自动续抓（剩余 ${pendingReposCount} 个仓库）。`;
+  } else {
+    els.q2Meta.textContent = isEn
+      ? `Ready ${readyCount} · Pending ${pendingReposCount} · Quota ${quotaStr}${rq.currentRepo ? ` · Current: ${rq.currentRepo}` : ""}`
+      : `已就绪 ${readyCount} · 待拉取 ${pendingReposCount} · 额度 ${quotaStr}${rq.currentRepo ? ` · 当前: ${rq.currentRepo}` : ""}`;
+  }
+
+  const footLeft = isEn
+    ? `State File: ${task.targetKey} (auto-saved locally; reopening same URL restores progress)`
+    : `状态文件: ${task.targetKey}（已自动本地缓存，关闭后下次同 URL 可识别恢复）`;
+  const footRight =
+    task.status === "completed" || task.status === "not_found"
+      ? `${isEn ? "Updated" : "更新于"} ${formatClockTime(task.updatedAt, state.lang)}`
+      : `${isEn ? "Est. Completion" : "预计完成"}: ${etaClockStr} (${etaDurStr})`;
+  els.queueEtaFoot.innerHTML = `<span>${esc(footLeft)}</span><span>${esc(footRight)}</span>`;
+
+  syncCountdownTimer(task);
+}
+
+function renderGalleryPanel() {
+  if (!els.galleryGrid) return;
+  const isEn = state.lang === "en";
+  if (!state.galleryItems.length) {
+    els.galleryCountPill.textContent = "0";
+    els.galleryGrid.innerHTML = `<div class="studio-queue-meta">${esc(
+      isEn ? "No static gallery items loaded." : "暂无精选画廊条目。"
+    )}</div>`;
+    return;
+  }
+
+  els.galleryCountPill.textContent = isEn ? `${state.galleryItems.length} cards` : `${state.galleryItems.length} 个作品`;
+  els.galleryGrid.innerHTML = state.galleryItems
+    .map((item) => {
+      const active = state.viewSource === "gallery" && state.activeGalleryId === item.id ? " is-active" : "";
+      const title = isEn ? item.titleEn || item.title : item.title;
+      const subtitle = isEn ? item.subtitleEn || item.subtitle : item.subtitle;
+      const modeTag =
+        item.mode === "overview"
+          ? isEn
+            ? "Atlas"
+            : "总览图谱"
+          : isEn
+            ? "Topic Card"
+            : "专题卡片";
+      const themeTag = item.cardTheme === "dark" ? "Dark" : "Light";
+      const cacheTag = item.cacheSnapshot ? (isEn ? "Cached Snapshot" : "缓存快照") : isEn ? "Snapshot" : "静态快照";
+      const fallbackLetter = esc((item.author || "G").slice(0, 1).toUpperCase());
+      const avatarHtml = item.avatarUrl
+        ? `<span class="studio-gallery-avatar-wrap">${fallbackLetter}<img class="studio-gallery-avatar" src="${esc(item.avatarUrl)}" alt="${esc(item.author)}" loading="lazy"/></span>`
+        : `<span class="studio-gallery-avatar-wrap">${fallbackLetter}</span>`;
+      return (
+        `<div class="studio-gallery-card${active}" role="button" tabindex="0" data-gallery-id="${esc(item.id)}">` +
+        `  <div class="studio-gallery-card-head">` +
+        `    ${avatarHtml}` +
+        `    <div style="min-width:0;flex:1;">` +
+        `      <div class="studio-gallery-card-title">${esc(title)}</div>` +
+        `    </div>` +
+        `  </div>` +
+        `  <div class="studio-gallery-card-sub">${esc(subtitle)}</div>` +
+        `  <div class="studio-gallery-card-foot">` +
+        `    <div class="studio-gallery-tags">` +
+        `      <span class="studio-gallery-tag">${esc(modeTag)}</span>` +
+        `      <span class="studio-gallery-tag">${esc(themeTag)}</span>` +
+        `      <span class="studio-gallery-tag">${esc(cacheTag)}</span>` +
+        `    </div>` +
+        `    <button type="button" class="studio-gallery-copy" data-copy-gallery="${esc(item.id)}">${isEn ? "Short Link" : "短链"}</button>` +
+        `  </div>` +
+        `</div>`
+      );
+    })
+    .join("");
+  for (const img of els.galleryGrid.querySelectorAll("img.studio-gallery-avatar")) {
+    img.addEventListener("error", () => img.remove(), { once: true });
   }
 }
 
@@ -329,10 +709,10 @@ function syncPresetActiveChips() {
     const preset = chip.getAttribute("data-preset");
     let active = false;
     if (preset === "demo") {
-      active = state.sessionKind === "demo";
+      active = state.viewSource === "demo";
     } else if (preset === "demo-list") {
-      active = state.sessionKind === "demo-list";
-    } else if (state.sessionKind === "url" && state.currentTargetKey) {
+      active = state.viewSource === "demo-list";
+    } else if (state.viewSource === "task" && state.currentTargetKey) {
       try {
         active = buildTargetKey(parseStarsInput(preset)) === state.currentTargetKey;
       } catch {
@@ -346,35 +726,78 @@ function syncPresetActiveChips() {
 function renderRecentCacheBar() {
   if (!els.recentCacheRow || !els.recentCacheChips) return;
   syncPresetActiveChips();
-  const entries = listUrlCacheEntries();
-  if (!entries.length) {
+  const tasks = listTaskStates();
+  if (!tasks.length) {
     els.recentCacheRow.classList.add("studio-hidden");
     els.recentCacheChips.innerHTML = "";
     return;
   }
+
+  const isEn = state.lang === "en";
   els.recentCacheRow.classList.remove("studio-hidden");
-  els.recentCacheChips.innerHTML = entries
+  els.recentCacheChips.innerHTML = tasks
     .slice(0, 8)
-    .map((entry) => {
-      hydrateRecentStarsFromCache(entry.data);
-      const total = countUniqueRepos(entry.data);
-      const ready = countReadyTrendRepos(entry.data);
-      const active = state.sessionKind === "url" && state.currentTargetKey === entry.targetKey ? " is-active" : "";
-      const slug = entry.targetKey.startsWith("list:")
-        ? `/${entry.selectedListSlug || entry.data?.lists?.[0]?.slug || ""}`
+    .map((task) => {
+      const login = task.data?.user?.login || task.parsed?.username || "unknown";
+      const total = task.data ? countUniqueRepos(task.data) : 0;
+      const ready = task.data ? countReadyTrendRepos(task.data) : 0;
+      const active = state.viewSource === "task" && state.currentTargetKey === task.targetKey ? " is-active" : "";
+      const slug = task.targetKey.startsWith("list:")
+        ? `/${task.selectedListSlug || task.parsed?.listSlug || task.data?.lists?.[0]?.slug || ""}`
         : "";
-      const label = `@${entry.data.user.login}${slug} (${ready}/${total})`;
-      return `<button type="button" class="studio-chip${active}" data-cached-url="${esc(entry.canonicalUrl)}" title="${esc(entry.canonicalUrl)}">${esc(label)}</button>`;
+      let badge = "";
+      if (task.status === "completed") {
+        badge = ` (${ready}/${total} ✓)`;
+      } else if (task.status === "not_found") {
+        badge = ` (404)`;
+      } else if (task.paused) {
+        badge = isEn
+          ? ` (paused ${task.sourceQueue.completedCount}/${task.sourceQueue.totalPlanned})`
+          : ` (已暂停 ${ready}/${total || "?"})`;
+      } else {
+        badge = isEn
+          ? ` (queued ${task.sourceQueue.completedCount}/${task.sourceQueue.totalPlanned} · ${ready}/${total})`
+          : ` (队列 ${task.sourceQueue.completedCount}/${task.sourceQueue.totalPlanned} · ${ready}/${total})`;
+      }
+      const label = `@${login}${slug}${badge}`;
+      return `<button type="button" class="studio-chip${active}" data-cached-key="${esc(task.targetKey)}" title="${esc(task.canonicalUrl)}">${esc(label)}</button>`;
     })
     .join("");
+}
+
+function applyLanguage() {
+  const t = I18N[state.lang] || I18N.zh;
+  for (const node of document.querySelectorAll("[data-i18n]")) {
+    const key = node.getAttribute("data-i18n");
+    if (t[key]) node.textContent = t[key];
+  }
+  for (const node of document.querySelectorAll("[data-i18n-placeholder]")) {
+    const key = node.getAttribute("data-i18n-placeholder");
+    if (t[key]) node.setAttribute("placeholder", t[key]);
+  }
+  els.langToggleBtn.textContent = state.lang === "zh" ? "EN" : "中文";
+  els.generateBtn.textContent = t.generateBtn;
+  localStorage.setItem(STORAGE_KEYS.lang, state.lang);
+
+  if (state.data) {
+    renderCurrentCard();
+  } else {
+    els.stageMetaLeft.textContent = state.viewSource === "task" ? t.stageFetching : t.stageEmpty;
+  }
+  renderRecentCacheBar();
+  renderGalleryPanel();
+  renderTaskStatusUI();
+  if (!els.shareModal.classList.contains("studio-hidden")) {
+    void updateShareModalContent();
+  }
 }
 
 function saveSessionState() {
   if (typeof localStorage === "undefined") return;
   const payload = {
+    viewSource: state.viewSource,
     activeTargetKey: state.currentTargetKey,
-    sessionKind: state.sessionKind,
-    activeParsed: state.currentParsed,
+    activeGalleryId: state.activeGalleryId,
     inputUrl: els.urlInput.value,
     mode: state.mode,
     selectedListSlug: state.selectedListSlug,
@@ -385,179 +808,20 @@ function saveSessionState() {
     qrOverride: state.qrOverride,
     updatedAt: Date.now(),
   };
-  if (state.sessionKind === "import" && state.data) {
-    payload.importedData = state.data;
-    payload.importedSource = state.sourceLabel;
-    payload.importedPaused = state.trendQueue.paused;
-  }
   try {
     localStorage.setItem(STORAGE_KEYS.session, JSON.stringify(payload));
   } catch {
-    if (payload.importedData) {
-      delete payload.importedData;
-      try {
-        localStorage.setItem(STORAGE_KEYS.session, JSON.stringify(payload));
-      } catch {
-        // Ignore storage quota restrictions.
-      }
-    }
+    // Ignore storage quota restrictions.
   }
 }
 
-function persistCurrentUrlViewState() {
-  if (state.sessionKind === "url" && state.currentTargetKey && state.data) {
-    patchUrlCacheEntry(state.currentTargetKey, {
-      data: state.data,
-      mode: state.mode,
-      selectedListSlug: state.selectedListSlug,
-      queuePaused: state.trendQueue.paused,
-    });
+function persistViewChangesToActiveTask() {
+  if (state.viewSource === "task" && state.taskRunner.task) {
+    state.taskRunner.task.mode = state.mode;
+    state.taskRunner.task.selectedListSlug = state.selectedListSlug;
+    writeTaskState(state.taskRunner.task);
   }
   saveSessionState();
-}
-
-function buildInitialTrendSnapshot({ targetKey, data, fromUrlCache = false, paused = false, fromPause = false }) {
-  hydrateRecentStarsFromCache(data);
-  const totalUnique = countUniqueRepos(data);
-  const readyCount = countReadyTrendRepos(data);
-  const unavailableSet = getCachedUnavailableRepoSet(data);
-  const unavailableCount = unavailableSet.size;
-  const pendingNames = getPendingTrendRepoNames(data, { excludeNames: unavailableSet });
-  const pendingCount = pendingNames.length;
-  const persistedRate = readPersistedRateLimit();
-  const quotaLimit = persistedRate?.limit || 60;
-  const quotaRemaining = persistedRate?.remaining ?? null;
-  const resetSec = persistedRate?.reset ?? null;
-  const avgItemMs = persistedRate?.avgItemMs || 650;
-  const etaMs = estimateTrendQueueEtaMs({
-    pendingCount,
-    quotaRemaining,
-    quotaLimit,
-    resetSec,
-    avgItemMs,
-  });
-  let phase = "done";
-  if (pendingCount > 0) {
-    if (paused) {
-      phase = "paused";
-    } else if (quotaRemaining === 0 && typeof resetSec === "number" && resetSec * 1000 > Date.now()) {
-      phase = "waiting_reset";
-    } else {
-      phase = "preparing";
-    }
-  }
-  return {
-    targetKey,
-    login: data?.user?.login || "",
-    fromUrlCache,
-    phase,
-    fromPause,
-    totalUnique,
-    readyCount,
-    cachedHits: readyCount,
-    totalToFetch: pendingCount,
-    fetchedCount: 0,
-    unavailableCount,
-    failedCount: 0,
-    pendingCount,
-    currentRepo: pendingNames[0] || "",
-    quotaRemaining,
-    quotaLimit,
-    resetSec,
-    etaMs,
-  };
-}
-
-function renderTrendQueueBanner() {
-  const snap = state.trendQueue.snapshot;
-  if (!snap) return;
-  const isEn = state.lang === "en";
-  const t = I18N[state.lang] || I18N.zh;
-  const login = snap.login || state.data?.user?.login || "";
-  const userPrefix = login ? `@${login} · ` : "";
-  const readyNow = snap.readyCount ?? (snap.cachedHits + snap.fetchedCount);
-  const unavailNow = snap.unavailableCount ?? snap.failedCount ?? 0;
-  const processed = readyNow + unavailNow;
-  const etaRemainingMs = Math.max(0, (snap.etaMs || Date.now()) - Date.now());
-  const etaDur = formatDuration(etaRemainingMs, state.lang);
-  const etaClock = formatClockTime(snap.etaMs || Date.now(), state.lang);
-  const cleanNotice = state.partialNotice ? state.partialNotice.replace(/[。.\s]+$/, "") : "";
-  const noticePrefix = cleanNotice ? `${cleanNotice} · ` : "";
-  const cachePrefix = snap.fromUrlCache
-    ? isEn
-      ? `Restored @${login} from local cache · `
-      : `已从本地缓存恢复 @${login} · `
-    : userPrefix;
-  const canRefresh = state.sessionKind === "url" && Boolean(state.currentTargetKey);
-
-  if (state.trendQueue.paused && snap.pendingCount > 0) {
-    clearQueueCountdown();
-    const isFreshImport = state.sessionKind === "import" && snap.fetchedCount === 0 && snap.failedCount === 0 && !snap.fromPause;
-    const msg = isEn
-      ? `${cachePrefix}${noticePrefix}Trend queue paused (${readyNow}/${snap.totalUnique} ready, ${snap.pendingCount} pending · ETA ~${etaDur}, ~${etaClock}).`
-      : `${cachePrefix}${noticePrefix}趋势队列待继续（已就绪 ${readyNow}/${snap.totalUnique}，待抓取 ${snap.pendingCount} · 预计 ${etaDur}后完成，约 ${etaClock}）。`;
-    setBanner("is-warn", msg, {
-      showLoadTrends: true,
-      showRefreshUrl: canRefresh,
-      loadLabel: isFreshImport ? t.startTrendsBtn : t.loadTrendsBtn,
-    });
-    return;
-  }
-
-  if (snap.phase === "preparing") {
-    clearQueueCountdown();
-    const msg = isEn
-      ? `${cachePrefix}${noticePrefix}Preparing queue (${readyNow}/${snap.totalUnique} cached, ${snap.pendingCount} pending · ETA ~${etaDur}, ~${etaClock}) · Checking quota...`
-      : `${cachePrefix}${noticePrefix}队列准备中（已命中缓存 ${readyNow}/${snap.totalUnique}，待抓取 ${snap.pendingCount} · 预计 ${etaDur}后完成，约 ${etaClock}）· 正在核对额度...`;
-    setBanner("", msg, { showPauseTrends: true, showRefreshUrl: canRefresh });
-    return;
-  }
-
-  if (snap.phase === "running") {
-    clearQueueCountdown();
-    const queueDone = snap.totalToFetch - snap.pendingCount;
-    const quotaText = snap.quotaRemaining !== null ? `${snap.quotaRemaining}/${snap.quotaLimit}` : `?/${snap.quotaLimit}`;
-    const msg = isEn
-      ? `${userPrefix}Queue fetching ${queueDone}/${snap.totalToFetch} (${readyNow}/${snap.totalUnique} ready, quota ${quotaText}) · Current: ${snap.currentRepo} · ETA ~${etaDur} (~${etaClock})`
-      : `${userPrefix}队列有序抓取中 ${queueDone}/${snap.totalToFetch}（已就绪 ${readyNow}/${snap.totalUnique} · 剩余额度 ${quotaText}）· 当前: ${snap.currentRepo} · 预计 ${etaDur}后完成（约 ${etaClock}）`;
-    setBanner("", msg, { showPauseTrends: true, showRefreshUrl: canRefresh });
-    return;
-  }
-
-  if (snap.phase === "waiting_reset") {
-    ensureQueueCountdown();
-    const countdown = formatCountdown(snap.resetSec);
-    const msg = isEn
-      ? `${cachePrefix}${noticePrefix}${processed}/${snap.totalUnique} cached locally; quota exhausted, auto-resuming in ${countdown} (${snap.pendingCount} left · ETA ~${etaDur}, ~${etaClock}).`
-      : `${cachePrefix}${noticePrefix}已完成 ${processed}/${snap.totalUnique}（已存本地缓存），匿名额度已用尽，等待重置自动续抓（倒计时 ${countdown}）· 剩余 ${snap.pendingCount} 个 · 预计 ${etaDur}后完成（约 ${etaClock}）。`;
-    setBanner("is-warn", msg, { showPauseTrends: true, showRefreshUrl: canRefresh });
-    return;
-  }
-
-  if (snap.phase === "network_paused") {
-    clearQueueCountdown();
-    const msg = isEn
-      ? `${cachePrefix}Network issue paused the trend queue (${processed}/${snap.totalUnique} saved locally, ${snap.pendingCount} pending · ETA ~${etaDur}, ~${etaClock}).`
-      : `${cachePrefix}网络异常已暂停趋势队列（已保存 ${processed}/${snap.totalUnique} 至本地缓存，剩余 ${snap.pendingCount} 个 · 预计 ${etaDur}后完成，约 ${etaClock}）。`;
-    setBanner("is-warn", msg, { showLoadTrends: true, showRefreshUrl: canRefresh, loadLabel: t.loadTrendsBtn });
-    return;
-  }
-
-  if (snap.phase === "done") {
-    clearQueueCountdown();
-    let msg;
-    if (snap.fromUrlCache && snap.fetchedCount === 0) {
-      msg = isEn
-        ? `Restored @${login} from local cache · ${noticePrefix}All ${snap.totalUnique} repos ready (${readyNow} cached${unavailNow ? `, ${unavailNow} unavailable` : ""}).`
-        : `已从本地缓存恢复 @${login} · ${noticePrefix}全部 ${snap.totalUnique} 个仓库近期趋势已就绪（命中缓存 ${readyNow}${unavailNow ? `，无历史记录 ${unavailNow}` : ""}）。`;
-    } else {
-      const sourcePrefix = state.sourceLabel ? `${state.sourceLabel} · ` : "";
-      msg = isEn
-        ? `${sourcePrefix}${userPrefix}${noticePrefix}All ${snap.totalUnique} repos ready (cache hits ${snap.cachedHits}, fetched ${snap.fetchedCount}${unavailNow ? `, unavailable ${unavailNow}` : ""}).`
-        : `${sourcePrefix}${userPrefix}${noticePrefix}全部 ${snap.totalUnique} 个仓库近期趋势已就绪（本地缓存命中 ${snap.cachedHits}，新抓取 ${snap.fetchedCount}${unavailNow ? `，无历史记录 ${unavailNow}` : ""}）。`;
-    }
-    setBanner(state.partialNotice ? "is-warn" : "is-ok", msg, { showRefreshUrl: canRefresh });
-  }
 }
 
 function getSortedNonEmptyLists() {
@@ -667,9 +931,35 @@ function renderCurrentCard() {
   els.previewStyle.textContent = info.frag.css;
   els.previewRoot.innerHTML = info.frag.html;
 
-  const cachePrefix = state.fromUrlCache ? (state.lang === "en" ? "Cached · " : "本地缓存 · ") : "";
+  const cachePrefix =
+    state.viewSource === "snapshot"
+      ? state.lang === "en"
+        ? "Public Snapshot · "
+        : "公开快照 · "
+      : state.viewSource === "gallery"
+        ? state.lang === "en"
+          ? "Gallery · "
+          : "精选画廊 · "
+        : state.fromLocalCache
+          ? state.lang === "en"
+            ? "Cached State · "
+            : "状态缓存 · "
+          : "";
   els.stageMetaLeft.textContent = `${cachePrefix}${state.sourceLabel} · @${state.data.user.login} · ${info.lists.length} ${info.lists.length === 1 ? "card" : "lists"}`;
   requestAnimationFrame(updatePreviewScale);
+}
+
+async function ensureAvatarDataUriForExport() {
+  if (!state.data?.user) return;
+  if (state.data.user.avatarDataUri || !state.data.user.avatarUrl) return;
+  const uri = await fetchAvatarAsDataUri(state.data.user.avatarUrl);
+  if (uri && state.data?.user) {
+    state.data.user.avatarDataUri = uri;
+    if (state.viewSource === "task" && state.taskRunner.task) {
+      writeTaskState(state.taskRunner.task);
+    }
+    renderCurrentCard();
+  }
 }
 
 async function captureFragmentPngBlob(frag) {
@@ -720,13 +1010,15 @@ function triggerDownload(blobOrUrl, filename) {
 }
 
 async function handleExportPng() {
-  const info = currentCardInfo();
-  if (!info || state.busy || state.exportBusy) return;
+  if (!state.data || state.exportBusy) return;
   state.exportBusy = true;
   const oldLabel = els.exportPngBtn.textContent;
   els.exportPngBtn.disabled = true;
   els.exportPngBtn.textContent = "Rendering PNG...";
   try {
+    await ensureAvatarDataUriForExport();
+    const info = currentCardInfo();
+    if (!info) return;
     const blob = await captureFragmentPngBlob(info.frag);
     triggerDownload(blob, `${info.filenameBase}.png`);
   } catch (err) {
@@ -740,7 +1032,7 @@ async function handleExportPng() {
 
 async function handleExportZip() {
   const lists = getSortedNonEmptyLists();
-  if (!state.data || !lists.length || state.busy || state.exportBusy) return;
+  if (!state.data || !lists.length || state.exportBusy) return;
   if (typeof window.JSZip !== "function") {
     setBanner("is-error", "JSZip library failed to load.");
     return;
@@ -753,9 +1045,11 @@ async function handleExportZip() {
   let done = 0;
 
   try {
+    await ensureAvatarDataUriForExport();
+    const refreshedLists = getSortedNonEmptyLists();
     els.exportZipBtn.textContent = `Rendering ${++done}/${totalJobs}...`;
     const overviewFrag = buildOverviewFragment(
-      { user: state.data.user, lists },
+      { user: state.data.user, lists: refreshedLists },
       {
         theme: state.cardTheme,
         maxRepos: state.maxRepos,
@@ -767,10 +1061,10 @@ async function handleExportZip() {
     );
     zip.file(`stars-overview-${state.cardTheme}.png`, await captureFragmentPngBlob(overviewFrag));
 
-    for (let i = 0; i < lists.length; i++) {
-      const lst = lists[i];
+    for (let i = 0; i < refreshedLists.length; i++) {
+      const lst = refreshedLists[i];
       els.exportZipBtn.textContent = `Rendering ${++done}/${totalJobs}...`;
-      const frag = buildListFragment(state.data.user, lst, i, lists.length, {
+      const frag = buildListFragment(state.data.user, lst, i, refreshedLists.length, {
         theme: state.cardTheme,
         sortBy: state.repoSort,
         qrUrlOverride: state.qrOverride,
@@ -794,7 +1088,9 @@ async function handleExportZip() {
   }
 }
 
-function handleExportHtml() {
+async function handleExportHtml() {
+  if (!state.data || state.exportBusy) return;
+  await ensureAvatarDataUriForExport();
   const info = currentCardInfo();
   if (!info) return;
   let standaloneFrag;
@@ -834,217 +1130,206 @@ function handleExportJson() {
   );
 }
 
-async function startTrendQueue({ fromUrlCache = state.fromUrlCache } = {}) {
-  if (!state.data) return;
-  stopTrendQueue({ resetSnapshot: false });
-  const targetData = state.data;
-  const ownerTargetKey = state.currentTargetKey;
-  const ownerSessionKind = state.sessionKind;
-  const controller = new AbortController();
-  state.trendQueue.controller = controller;
-  state.trendQueue.paused = false;
-
-  if (ownerSessionKind === "url" && ownerTargetKey) {
-    patchUrlCacheEntry(ownerTargetKey, { queuePaused: false });
-  } else if (ownerSessionKind === "import") {
-    saveSessionState();
-  }
-
-  const extraHits = hydrateRecentStarsFromCache(targetData);
-  if (extraHits > 0 && !state.busy && state.data === targetData) {
-    renderCurrentCard();
-  }
-
-  let wasWaiting = false;
-  await runRecentStarsQueue(targetData, {
-    signal: controller.signal,
-    onProgress: (snap) => {
-      if (controller.signal.aborted || state.data !== targetData) return;
-      state.trendQueue.snapshot = {
-        ...snap,
-        targetKey: ownerTargetKey,
-        login: targetData.user.login,
-        fromUrlCache,
-      };
-      if (snap.phase === "waiting_reset") {
-        if (!wasWaiting) {
-          wasWaiting = true;
-          if (!state.busy) renderCurrentCard();
-          ensureQueueCountdown();
-        }
-      } else {
-        if (wasWaiting) {
-          wasWaiting = false;
-          clearQueueCountdown();
-        }
-        if (snap.phase === "done" && !state.busy) {
-          renderCurrentCard();
-        }
-      }
-      if (snap.phase === "waiting_reset" || snap.phase === "network_paused" || snap.phase === "done") {
-        if (ownerSessionKind === "url" && ownerTargetKey) {
-          patchUrlCacheEntry(ownerTargetKey, { data: targetData });
-        }
-        renderRecentCacheBar();
-      }
-      renderTrendQueueBanner();
-    },
-    onRepoApplied: ({ fetchedCount, pendingCount }) => {
-      if (controller.signal.aborted || state.data !== targetData || state.busy) return;
-      if (fetchedCount % 3 === 0 || pendingCount === 0) {
-        if (ownerSessionKind === "url" && ownerTargetKey) {
-          patchUrlCacheEntry(ownerTargetKey, { data: targetData });
-        }
-        renderCurrentCard();
-        renderRecentCacheBar();
-      }
-    },
-  });
-
-  if (state.trendQueue.controller === controller) {
-    state.trendQueue.controller = null;
-  }
+function handleExportStateFile() {
+  const task = state.taskRunner.task;
+  if (!task) return;
+  const payload = exportTaskStateFile(task);
+  const login = task.data?.user?.login || task.parsed?.username || "task";
+  triggerDownload(
+    new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" }),
+    `${login}-task-state.json`
+  );
 }
 
-function pauseTrendQueue() {
-  if (!state.data) return;
-  if (state.trendQueue.controller) {
-    state.trendQueue.controller.abort();
-    state.trendQueue.controller = null;
-  }
-  clearQueueCountdown();
-  state.trendQueue.paused = true;
-  const prev = state.trendQueue.snapshot || {};
-  const unavailableSet = getCachedUnavailableRepoSet(state.data);
-  const pendingCount = getPendingTrendRepoNames(state.data, { excludeNames: unavailableSet }).length;
-  const readyCount = countReadyTrendRepos(state.data);
-  const persistedRate = readPersistedRateLimit();
-  const quotaRemaining = prev.quotaRemaining ?? persistedRate?.remaining ?? null;
-  const quotaLimit = prev.quotaLimit || persistedRate?.limit || 60;
-  const resetSec = prev.resetSec ?? persistedRate?.reset ?? null;
-  const avgItemMs = persistedRate?.avgItemMs || 650;
-
-  state.trendQueue.snapshot = {
-    ...prev,
-    targetKey: state.currentTargetKey,
-    login: state.data.user?.login || prev.login || "",
-    fromUrlCache: state.fromUrlCache,
-    phase: "paused",
-    fromPause: true,
-    totalUnique: prev.totalUnique || countUniqueRepos(state.data),
-    readyCount,
-    cachedHits: readyCount,
-    fetchedCount: 0,
-    unavailableCount: unavailableSet.size,
-    failedCount: prev.failedCount || 0,
-    pendingCount,
-    quotaRemaining,
-    quotaLimit,
-    resetSec,
-    etaMs: estimateTrendQueueEtaMs({
-      pendingCount,
-      quotaRemaining,
-      quotaLimit,
-      resetSec,
-      avgItemMs,
-    }),
+function currentViewMeta() {
+  const task = state.taskRunner.task;
+  const sourceKind =
+    state.viewSource === "snapshot"
+      ? state.snapshotMeta?.sourceKind || "cache"
+      : state.viewSource === "gallery"
+        ? "gallery"
+        : state.viewSource === "demo" || state.viewSource === "demo-list"
+          ? "demo"
+          : task?.status === "completed" && !state.fromLocalCache
+            ? "live"
+            : task && task.status !== "completed"
+              ? "partial"
+              : "cache";
+  return {
+    view: {
+      mode: state.mode,
+      selectedListSlug: state.selectedListSlug,
+      cardTheme: state.cardTheme,
+      repoSort: state.repoSort,
+      listSort: state.listSort,
+      maxRepos: state.maxRepos,
+      qrOverride: state.qrOverride,
+      lang: state.lang,
+    },
+    meta: {
+      sourceKind,
+      capturedAt: Date.now(),
+      sourceLabel: state.sourceLabel,
+    },
   };
-  persistCurrentUrlViewState();
-  renderRecentCacheBar();
-  renderTrendQueueBanner();
 }
 
-function abortPendingUrlFetch() {
-  if (state.fetchController) {
-    state.fetchController.abort();
-    state.fetchController = null;
+async function copyTextToClipboard(text, btnEl, resetLabel) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const tmp = document.createElement("textarea");
+    tmp.value = text;
+    document.body.appendChild(tmp);
+    tmp.select();
+    document.execCommand("copy");
+    tmp.remove();
   }
-  state.busy = false;
-  els.generateBtn.disabled = false;
+  if (btnEl) {
+    const doneLabel = state.lang === "en" ? "Copied ✓" : "已复制 ✓";
+    btnEl.textContent = doneLabel;
+    setTimeout(() => {
+      btnEl.textContent = resetLabel;
+    }, 1800);
+  }
 }
 
-function activateUrlSession({
-  parsed,
-  targetKey,
-  data,
-  sourceLabel,
-  partialNotice = "",
-  fromUrlCache = false,
-  fetchedAt = null,
-  savedMode = "",
-  savedSelectedSlug = "",
-  queuePaused = false,
-}) {
-  const nonEmpty = (data.lists || []).filter((l) => (l.repos || []).length > 0);
-  if (!nonEmpty.length) {
-    throw new Error(`No non-empty public Star Lists or starred repositories found for @${data.user.login}.`);
+async function updateShareModalContent() {
+  if (!state.data?.user?.login) return;
+  const isEn = state.lang === "en";
+  for (const btn of els.shareScopeSeg.querySelectorAll("button")) {
+    btn.classList.toggle("is-active", btn.dataset.scope === state.shareScope);
   }
 
-  hydrateRecentStarsFromCache(data);
-  state.data = data;
-  state.sourceLabel = sourceLabel;
-  state.partialNotice = partialNotice || "";
-  state.sessionKind = "url";
-  state.currentTargetKey = targetKey;
-  state.currentParsed = { username: data.user.login, listSlug: parsed.listSlug || null };
-  state.fromUrlCache = fromUrlCache;
+  const { view, meta } = currentViewMeta();
+  try {
+    const encoded = await encodeShareSnapshot({
+      data: state.data,
+      view,
+      meta,
+      scope: state.shareScope,
+    });
+    const shareUrl = buildSnapshotShareUrl(window.location.href, encoded.token);
+    els.shareLinkInput.value = shareUrl;
+    els.openShareLinkBtn.href = shareUrl;
+    const kb = (shareUrl.length / 1024).toFixed(1);
+    els.shareSizeBadge.textContent = `${shareUrl.length} chars (${kb} KB) · ${encoded.listCount} ${isEn ? "lists" : "清单"} / ${encoded.repoCount} ${isEn ? "repos" : "仓库"}`;
 
-  if (parsed.listSlug) {
-    const matched = nonEmpty.find((l) => l.slug.toLowerCase() === parsed.listSlug.toLowerCase());
+    if (shareUrl.length > 8000) {
+      els.shareLinkHint.className = "studio-share-hint is-warn";
+      els.shareLinkHint.textContent = isEn
+        ? "Note: Link exceeds 8 KB. All modern browsers open #s=... directly, though some messaging apps may truncate long URLs — switch to 'Compact View Snapshot' or publish to the Static Gallery if needed."
+        : "提示：当前完整快照链接超过 8 KB。现代浏览器可直开，但部分社交软件粘贴长链接可能被截断；如发帖推荐使用「轻量视图快照」或投稿入「静态精选画廊」。";
+    } else {
+      els.shareLinkHint.className = "studio-share-hint";
+      els.shareLinkHint.textContent = isEn
+        ? `Ready to share! Snapshot embeds ${encoded.trimmed ? "current view" : "full"} data (${meta.sourceKind}); anyone can open it without login or API quota.`
+        : `链接已就绪！自包含${encoded.trimmed ? "当前视图" : "完整"}数据快照（来源: ${meta.sourceKind}），任何人打开无需 Token 或配额即可复现当前宣传图。`;
+    }
+  } catch (err) {
+    els.shareLinkInput.value = "";
+    els.shareLinkHint.className = "studio-share-hint is-warn";
+    els.shareLinkHint.textContent = err.message;
+  }
+
+  const bundle = buildGalleryExportBundle({ data: state.data, view, meta });
+  els.galleryEntryPreview.textContent = JSON.stringify(bundle.entry, null, 2);
+}
+
+function openShareModal() {
+  if (!state.data?.user?.login) return;
+  const nonEmpty = getSortedNonEmptyLists();
+  const totalRepos = nonEmpty.reduce((s, l) => s + (l.repos?.length || 0), 0);
+  state.shareScope = state.mode === "lists" && nonEmpty.length > 1 && totalRepos > 15 ? "current" : "full";
+  els.shareModal.classList.remove("studio-hidden");
+  void updateShareModalContent();
+}
+
+function closeShareModal() {
+  els.shareModal.classList.add("studio-hidden");
+}
+
+function applyTaskViewDefaultsIfNeeded(task) {
+  const nonEmpty = (task.data?.lists || []).filter((l) => (l.repos || []).length > 0);
+  if (!nonEmpty.length) return;
+
+  if (task.parsed?.listSlug) {
+    const matched = nonEmpty.find((l) => l.slug.toLowerCase() === task.parsed.listSlug.toLowerCase());
     state.mode = "lists";
     state.selectedListSlug = matched ? matched.slug : nonEmpty[0].slug;
-  } else if (fromUrlCache && (savedMode === "lists" || savedMode === "overview")) {
-    const matched = nonEmpty.find((l) => l.slug.toLowerCase() === String(savedSelectedSlug || "").toLowerCase());
-    state.mode = savedMode;
+  } else if (task.mode === "lists") {
+    const matched = nonEmpty.find((l) => l.slug.toLowerCase() === String(task.selectedListSlug || "").toLowerCase());
+    state.mode = "lists";
     state.selectedListSlug = matched ? matched.slug : nonEmpty[0].slug;
   } else if (nonEmpty.length === 1 && nonEmpty[0].isFallbackStarred) {
     state.mode = "lists";
     state.selectedListSlug = nonEmpty[0].slug;
   } else {
     state.mode = "overview";
-    state.selectedListSlug = nonEmpty[0].slug;
+    const matched = nonEmpty.find((l) => l.slug.toLowerCase() === String(state.selectedListSlug || "").toLowerCase());
+    state.selectedListSlug = matched ? matched.slug : nonEmpty[0].slug;
   }
+  task.mode = state.mode;
+  task.selectedListSlug = state.selectedListSlug;
+}
 
-  const canonicalUrl = buildCanonicalStarsUrl({
-    username: data.user.login,
-    listSlug: parsed.listSlug || null,
+async function startActiveTaskRunner(task) {
+  stopActiveTaskRunner({ clearTask: false });
+  const reqId = state.requestSeq;
+  const controller = new AbortController();
+  state.taskRunner.controller = controller;
+  state.taskRunner.task = task;
+
+  let lastRenderedListCount = (task.data?.lists || []).filter((l) => (l.repos || []).length > 0).length;
+  let lastRenderedFetched = task.repoQueue?.fetchedCount || 0;
+
+  await runDualQueueTask(task, {
+    signal: controller.signal,
+    onUpdate: (updatedTask, { dataChanged } = {}) => {
+      if (controller.signal.aborted || reqId !== state.requestSeq || state.taskRunner.task !== updatedTask) {
+        return;
+      }
+
+      const nonEmpty = (updatedTask.data?.lists || []).filter((l) => (l.repos || []).length > 0);
+      if (dataChanged && nonEmpty.length > 0) {
+        const hadData = Boolean(state.data?.lists?.some((l) => (l.repos || []).length > 0));
+        state.data = updatedTask.data;
+        state.sourceLabel = updatedTask.sourceLabel || state.sourceLabel;
+        state.partialNotice = updatedTask.partialNotice || "";
+        if (!hadData) {
+          applyTaskViewDefaultsIfNeeded(updatedTask);
+        } else {
+          const validSlug = nonEmpty.some((l) => l.slug.toLowerCase() === state.selectedListSlug.toLowerCase());
+          if (!validSlug) state.selectedListSlug = nonEmpty[0].slug;
+        }
+
+        const fetchedNow = updatedTask.repoQueue?.fetchedCount || 0;
+        const shouldRenderCard =
+          !hadData ||
+          nonEmpty.length !== lastRenderedListCount ||
+          updatedTask.status === "completed" ||
+          updatedTask.repoQueue.pendingRepos.length === 0 ||
+          fetchedNow <= 5 ||
+          fetchedNow - lastRenderedFetched >= 2;
+        if (shouldRenderCard) {
+          lastRenderedListCount = nonEmpty.length;
+          lastRenderedFetched = fetchedNow;
+          renderCurrentCard();
+        }
+      }
+
+      renderTaskStatusUI();
+      renderRecentCacheBar();
+      saveSessionState();
+    },
   });
-  els.urlInput.value = canonicalUrl;
 
-  writeUrlCacheEntry({
-    targetKey,
-    canonicalUrl,
-    inputUrl: canonicalUrl,
-    fetchedAt: typeof fetchedAt === "number" ? fetchedAt : Date.now(),
-    sourceLabel,
-    partialNotice: state.partialNotice,
-    data,
-    queuePaused,
-    mode: state.mode,
-    selectedListSlug: state.selectedListSlug,
-  });
-
-  renderCurrentCard();
-  renderRecentCacheBar();
-  saveSessionState();
-
-  const initialSnap = buildInitialTrendSnapshot({
-    targetKey,
-    data,
-    fromUrlCache,
-    paused: queuePaused,
-    fromPause: false,
-  });
-  state.trendQueue.paused = Boolean(queuePaused && initialSnap.pendingCount > 0);
-  state.trendQueue.snapshot = initialSnap;
-  renderTrendQueueBanner();
-
-  if (initialSnap.pendingCount > 0 && !state.trendQueue.paused) {
-    void startTrendQueue({ fromUrlCache });
+  if (state.taskRunner.controller === controller) {
+    state.taskRunner.controller = null;
   }
 }
 
-async function generateFromInput(rawInput, { forceRefresh = false } = {}) {
+async function startOrResumeUrlTarget(rawInput, { forceRefresh = false, autoResumePaused = true } = {}) {
   if (state.exportBusy) return;
   let parsed;
   try {
@@ -1054,126 +1339,145 @@ async function generateFromInput(rawInput, { forceRefresh = false } = {}) {
     return;
   }
 
-  const reqId = ++state.requestSeq;
-  persistCurrentUrlViewState();
-  abortPendingUrlFetch();
-  stopTrendQueue();
-
   const targetKey = buildTargetKey(parsed);
+  if (
+    !forceRefresh &&
+    state.viewSource === "task" &&
+    state.taskRunner.task?.targetKey === targetKey &&
+    state.taskRunner.controller &&
+    !state.taskRunner.task.paused
+  ) {
+    renderTaskStatusUI();
+    return;
+  }
+
+  const reqId = ++state.requestSeq;
+  persistViewChangesToActiveTask();
+  stopActiveTaskRunner();
+
+  const canonicalUrl = buildCanonicalStarsUrl(parsed);
+  els.urlInput.value = canonicalUrl;
+  state.viewSource = "task";
+  state.currentTargetKey = targetKey;
+  state.currentParsed = { username: parsed.username, listSlug: parsed.listSlug || null };
+  state.activeGalleryId = "";
+  state.snapshotMeta = null;
+
+  let task = null;
   if (forceRefresh) {
-    const repoNames = [];
-    if (state.currentTargetKey === targetKey && state.data) {
-      for (const lst of state.data.lists || []) {
+    const prevTask = readTaskState(targetKey, parsed);
+    if (prevTask?.data?.lists) {
+      const repoNames = [];
+      for (const lst of prevTask.data.lists) {
         for (const r of lst.repos || []) {
           if (r?.nameWithOwner) repoNames.push(r.nameWithOwner);
         }
       }
+      if (repoNames.length) clearUnavailableTrendEntries(repoNames);
     }
-    if (repoNames.length) clearUnavailableTrendEntries(repoNames);
   } else {
-    const cachedEntry = readUrlCacheEntry(targetKey, parsed);
-    if (cachedEntry) {
-      try {
-        activateUrlSession({
-          parsed,
-          targetKey,
-          data: cachedEntry.data,
-          sourceLabel: cachedEntry.sourceLabel || "Local Cache",
-          partialNotice: cachedEntry.partialNotice || "",
-          fromUrlCache: true,
-          fetchedAt: cachedEntry.fetchedAt,
-          savedMode: cachedEntry.mode,
-          savedSelectedSlug: cachedEntry.selectedListSlug,
-          queuePaused: Boolean(cachedEntry.queuePaused),
-        });
-        return;
-      } catch {
-        // Fall back to live fetch if cached entry has no non-empty lists.
-      }
-    }
+    task = readTaskState(targetKey, parsed);
   }
 
-  const controller = new AbortController();
-  state.fetchController = controller;
-  state.busy = true;
-  els.generateBtn.disabled = true;
-  applyLanguage();
-  setBanner("", `Preparing to fetch @${parsed.username}...`);
-
-  let result = null;
-  let fetchError = null;
-  try {
-    result = await fetchViaHtmlOrRest({
-      username: parsed.username,
-      listSlug: parsed.listSlug,
-      signal: controller.signal,
-      onStatus: (msg) => {
-        if (reqId === state.requestSeq && !controller.signal.aborted) {
-          setBanner("", msg);
-        }
-      },
+  if (task) {
+    task.lastVisitedAt = Date.now();
+    if (autoResumePaused && task.paused) {
+      task.paused = false;
+    }
+    state.fromLocalCache = Boolean(task.data);
+    state.sourceLabel = task.sourceLabel || "Task State Cache";
+    state.partialNotice = task.partialNotice || "";
+    writeTaskState(task);
+  } else {
+    task = createTaskState(parsed, {
+      inputUrl: canonicalUrl,
+      mode: parsed.listSlug ? "lists" : state.mode,
+      selectedListSlug: parsed.listSlug || "",
     });
-  } catch (err) {
-    fetchError = err;
-  } finally {
-    if (state.fetchController === controller) {
-      state.fetchController = null;
-    }
-    if (reqId === state.requestSeq) {
-      state.busy = false;
-      els.generateBtn.disabled = false;
-      const t = I18N[state.lang] || I18N.zh;
-      els.generateBtn.textContent = t.generateBtn;
-    }
+    state.fromLocalCache = false;
+    state.sourceLabel = "Queued Task";
+    state.partialNotice = "";
+    writeTaskState(task);
   }
 
-  if (reqId !== state.requestSeq || controller.signal.aborted || fetchError?.name === "AbortError") {
-    return;
+  state.taskRunner.task = task;
+  const nonEmpty = (task.data?.lists || []).filter((l) => (l.repos || []).length > 0);
+  if (nonEmpty.length > 0) {
+    state.data = task.data;
+    applyTaskViewDefaultsIfNeeded(task);
+    renderCurrentCard();
+  } else {
+    state.data = null;
+    els.previewStyle.textContent = "";
+    els.previewRoot.innerHTML = "";
+    els.previewViewport.style.height = "auto";
+    els.stageMetaLeft.textContent = (I18N[state.lang] || I18N.zh).stageFetching;
+    els.stageMetaRight.textContent = "";
   }
 
-  if (fetchError) {
-    if (state.data) {
-      renderCurrentCard();
-    } else {
-      els.stageMetaLeft.textContent = (I18N[state.lang] || I18N.zh).stageEmpty;
-    }
-    setBanner("is-error", fetchError.message);
-    return;
-  }
+  renderRecentCacheBar();
+  renderGalleryPanel();
+  renderTaskStatusUI();
+  saveSessionState();
 
-  try {
-    activateUrlSession({
-      parsed,
-      targetKey,
-      data: result.data,
-      sourceLabel: result.sourceLabel,
-      partialNotice: result.partialNotice || "",
-      fromUrlCache: false,
-      queuePaused: false,
-    });
-  } catch (err) {
-    setBanner("is-error", err.message);
+  if (reqId !== state.requestSeq) return;
+  if (task.status !== "completed" && task.status !== "not_found" && !task.paused) {
+    void startActiveTaskRunner(task);
+  }
+}
+
+function activateTaskInstance(task, { fromLocalCache = false, autoRun = true } = {}) {
+  state.requestSeq += 1;
+  persistViewChangesToActiveTask();
+  stopActiveTaskRunner();
+
+  state.viewSource = "task";
+  state.currentTargetKey = task.targetKey;
+  state.currentParsed = task.parsed;
+  state.activeGalleryId = "";
+  state.snapshotMeta = null;
+  state.fromLocalCache = fromLocalCache;
+  state.sourceLabel = task.sourceLabel || "Task State";
+  state.partialNotice = task.partialNotice || "";
+  state.taskRunner.task = task;
+  els.urlInput.value = task.canonicalUrl || "";
+
+  const nonEmpty = (task.data?.lists || []).filter((l) => (l.repos || []).length > 0);
+  if (nonEmpty.length > 0) {
+    state.data = task.data;
+    applyTaskViewDefaultsIfNeeded(task);
+    renderCurrentCard();
+  }
+  renderRecentCacheBar();
+  renderGalleryPanel();
+  renderTaskStatusUI();
+  saveSessionState();
+
+  if (autoRun && !task.paused && task.status !== "completed" && task.status !== "not_found") {
+    void startActiveTaskRunner(task);
   }
 }
 
 async function loadBuiltInDemo(presetSlug = "", { restoreView = false, savedMode = "", savedSelectedSlug = "" } = {}) {
   if (state.exportBusy) return;
   const reqId = ++state.requestSeq;
-  persistCurrentUrlViewState();
-  abortPendingUrlFetch();
-  stopTrendQueue();
+  persistViewChangesToActiveTask();
+  stopActiveTaskRunner();
   try {
     const resp = await fetch("./demo-data.json");
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     if (reqId !== state.requestSeq) return;
+
     state.data = data;
+    state.viewSource = presetSlug ? "demo-list" : "demo";
     state.sourceLabel = "Built-in Demo";
     state.partialNotice = "";
-    state.sessionKind = presetSlug ? "demo-list" : "demo";
     state.currentTargetKey = presetSlug ? "preset:demo-list" : "preset:demo";
     state.currentParsed = null;
-    state.fromUrlCache = false;
+    state.fromLocalCache = false;
+    state.activeGalleryId = "";
+    state.snapshotMeta = null;
 
     const nonEmpty = getSortedNonEmptyLists();
     if (presetSlug) {
@@ -1192,46 +1496,190 @@ async function loadBuiltInDemo(presetSlug = "", { restoreView = false, savedMode
     }
     renderCurrentCard();
     renderRecentCacheBar();
+    renderGalleryPanel();
+    renderTaskStatusUI();
     saveSessionState();
-    renderDemoBanner();
   } catch (err) {
     setBanner("is-error", `Failed to load demo-data.json: ${err.message}`);
   }
 }
 
-function applyImportedData(parsed, sourceLabel, { paused = true, savedMode = "", savedSelectedSlug = "" } = {}) {
-  hydrateRecentStarsFromCache(parsed);
-  state.data = parsed;
-  state.sourceLabel = sourceLabel;
-  state.partialNotice = "";
-  state.sessionKind = "import";
-  state.currentTargetKey = `import:${parsed.user.login.toLowerCase()}`;
-  state.currentParsed = null;
-  state.fromUrlCache = false;
+function resolveDisplayParsedAndUrl(data, mode, selectedListSlug) {
+  const login = data?.user?.login || "";
+  const nonEmpty = (data?.lists || []).filter((l) => (l.repos || []).length > 0);
+  const matched =
+    mode === "lists"
+      ? nonEmpty.find((l) => l.slug?.toLowerCase() === String(selectedListSlug || "").toLowerCase()) || nonEmpty[0]
+      : null;
+  const listSlug = matched && !matched.isFallbackStarred ? matched.slug : null;
+  return {
+    parsed: { username: login, listSlug },
+    url: listSlug
+      ? buildCanonicalStarsUrl({ username: login, listSlug })
+      : data?.user?.starsUrl || `https://github.com/${login}?tab=stars`,
+  };
+}
 
-  const nonEmpty = getSortedNonEmptyLists();
-  const matched = nonEmpty.find((l) => l.slug === savedSelectedSlug);
-  state.mode = savedMode === "lists" ? "lists" : "overview";
-  state.selectedListSlug = matched ? matched.slug : nonEmpty[0]?.slug || "";
-  els.urlInput.value = parsed.user.starsUrl || `https://github.com/${parsed.user.login}?tab=stars`;
+async function loadFromSnapshotToken(token) {
+  const reqId = ++state.requestSeq;
+  persistViewChangesToActiveTask();
+  stopActiveTaskRunner();
 
-  renderCurrentCard();
-  renderRecentCacheBar();
+  try {
+    const { data, view, meta } = await decodeShareSnapshot(token);
+    if (reqId !== state.requestSeq) return;
 
-  const snap = buildInitialTrendSnapshot({
-    targetKey: state.currentTargetKey,
-    data: parsed,
-    fromUrlCache: false,
-    paused,
-    fromPause: false,
-  });
-  state.trendQueue.paused = Boolean(paused && snap.pendingCount > 0);
-  state.trendQueue.snapshot = snap;
-  saveSessionState();
-  renderTrendQueueBanner();
-  if (snap.pendingCount > 0 && !state.trendQueue.paused) {
-    void startTrendQueue({ fromUrlCache: false });
+    hydrateRecentStarsFromCache(data);
+    state.data = data;
+    state.viewSource = "snapshot";
+    state.sourceLabel = meta.sourceLabel || "Public Snapshot";
+    state.partialNotice = "";
+    state.currentTargetKey = `snapshot:${data.user.login.toLowerCase()}`;
+    state.fromLocalCache = false;
+    state.activeGalleryId = "";
+    state.snapshotMeta = meta;
+
+    state.mode = view.mode === "lists" ? "lists" : "overview";
+    state.selectedListSlug = view.selectedListSlug || data.lists[0]?.slug || "";
+    state.cardTheme = view.cardTheme === "dark" ? "dark" : "light";
+    state.repoSort = view.repoSort || "recent30d";
+    state.listSort = view.listSort || "stars";
+    state.maxRepos = Number.isFinite(Number(view.maxRepos)) ? Number(view.maxRepos) : 4;
+    state.qrOverride = view.qrOverride || "";
+
+    const resolved = resolveDisplayParsedAndUrl(data, state.mode, state.selectedListSlug);
+    state.currentParsed = resolved.parsed;
+
+    els.repoSortSelect.value = state.repoSort;
+    els.listSortSelect.value = state.listSort;
+    els.maxReposSelect.value = String(state.maxRepos);
+    els.qrOverrideInput.value = state.qrOverride;
+    els.urlInput.value = resolved.url;
+
+    renderCurrentCard();
+    renderRecentCacheBar();
+    renderGalleryPanel();
+    renderTaskStatusUI();
+  } catch (err) {
+    setBanner("is-error", `Failed to decode share snapshot: ${err.message}`);
+    void loadBuiltInDemo("");
   }
+}
+
+async function loadGalleryEntryById(galleryId, { fallbackToDemo = false } = {}) {
+  if (!state.galleryItems.length) {
+    try {
+      state.galleryItems = await fetchGalleryIndex();
+    } catch {
+      state.galleryItems = [];
+    }
+  }
+  const entry = state.galleryItems.find((it) => it.id === galleryId);
+  if (!entry) {
+    if (fallbackToDemo) {
+      setBanner("is-warn", `Gallery item "${galleryId}" not found; showing built-in demo.`);
+      await loadBuiltInDemo("");
+    }
+    return;
+  }
+
+  const reqId = ++state.requestSeq;
+  persistViewChangesToActiveTask();
+  stopActiveTaskRunner();
+
+  try {
+    const data = await fetchGalleryEntryData(entry);
+    if (reqId !== state.requestSeq) return;
+    hydrateRecentStarsFromCache(data);
+    state.data = data;
+    state.viewSource = "gallery";
+    state.sourceLabel = entry.sourceLabel || "Static Gallery";
+    state.partialNotice = "";
+    state.currentTargetKey = `gallery:${entry.id}`;
+    state.fromLocalCache = false;
+    state.activeGalleryId = entry.id;
+    state.snapshotMeta = null;
+
+    state.mode = entry.mode === "lists" ? "lists" : "overview";
+    state.selectedListSlug = entry.selectedListSlug || data.lists[0]?.slug || "";
+    state.cardTheme = entry.cardTheme === "dark" ? "dark" : "light";
+    state.repoSort = entry.repoSort || "recent30d";
+    state.listSort = entry.listSort || "stars";
+    state.maxRepos = Number.isFinite(Number(entry.maxRepos)) ? Number(entry.maxRepos) : 4;
+    state.qrOverride = "";
+
+    const resolved = resolveDisplayParsedAndUrl(data, state.mode, state.selectedListSlug);
+    state.currentParsed = resolved.parsed;
+
+    els.repoSortSelect.value = state.repoSort;
+    els.listSortSelect.value = state.listSort;
+    els.maxReposSelect.value = String(state.maxRepos);
+    els.qrOverrideInput.value = "";
+    els.urlInput.value = resolved.url;
+
+    renderCurrentCard();
+    renderRecentCacheBar();
+    renderGalleryPanel();
+    renderTaskStatusUI();
+    saveSessionState();
+  } catch (err) {
+    setBanner("is-error", `Failed to load gallery item: ${err.message}`);
+  }
+}
+
+function saveCurrentViewToLocalCache() {
+  if (!state.data?.user?.login) return;
+  const nonEmpty = getSortedNonEmptyLists();
+  const resolved = resolveDisplayParsedAndUrl(state.data, state.mode, state.selectedListSlug);
+  const parsed = nonEmpty.length === 1 ? resolved.parsed : { username: state.data.user.login, listSlug: null };
+  const targetKey = buildTargetKey(parsed);
+  const canonicalUrl = buildCanonicalStarsUrl(parsed);
+
+  const task = createTaskStateFromData(state.data, {
+    targetKey,
+    canonicalUrl,
+    sourceLabel: state.viewSource === "snapshot" ? "Saved Snapshot" : "Saved Gallery",
+    paused: true,
+    mode: state.mode,
+    selectedListSlug: state.selectedListSlug,
+  });
+  if (!task) return;
+  task.parsed = parsed;
+  writeTaskState(task);
+  activateTaskInstance(task, { fromLocalCache: true, autoRun: false });
+}
+
+function pauseActiveTask() {
+  const task = state.taskRunner.task;
+  if (!task) return;
+  task.paused = true;
+  if (state.taskRunner.controller) {
+    state.taskRunner.controller.abort();
+    state.taskRunner.controller = null;
+  }
+  clearCountdownTimer();
+  task.status = "paused";
+  recomputeTaskEta(task);
+  writeTaskState(task);
+  renderRecentCacheBar();
+  renderTaskStatusUI();
+}
+
+function resumeActiveTask() {
+  const task = state.taskRunner.task;
+  if (!task) return;
+  task.paused = false;
+  task.status = "queued";
+  const nowMs = Date.now();
+  for (const it of task.sourceQueue?.items || []) {
+    if (!it.waitingRateReset) it.nextRetryAt = Math.min(Number(it.nextRetryAt || 0), nowMs);
+  }
+  if (task.repoQueue && task.repoQueue.status !== "waiting_reset") {
+    task.repoQueue.nextRetryAt = 0;
+  }
+  writeTaskState(task);
+  renderTaskStatusUI();
+  void startActiveTaskRunner(task);
 }
 
 function restoreLastSessionOrDemo() {
@@ -1260,54 +1708,26 @@ function restoreLastSessionOrDemo() {
     els.maxReposSelect.value = String(state.maxRepos);
     els.qrOverrideInput.value = state.qrOverride;
 
-    if (session.sessionKind === "url" && session.activeTargetKey) {
-      let parsed = session.activeParsed?.username ? session.activeParsed : null;
-      if (!parsed && session.inputUrl) {
-        try {
-          parsed = parseStarsInput(session.inputUrl);
-        } catch {
-          parsed = null;
-        }
-      }
-      if (parsed) {
-        const cachedEntry = readUrlCacheEntry(session.activeTargetKey, parsed);
-        if (cachedEntry) {
-          try {
-            activateUrlSession({
-              parsed,
-              targetKey: session.activeTargetKey,
-              data: cachedEntry.data,
-              sourceLabel: cachedEntry.sourceLabel || "Local Cache",
-              partialNotice: cachedEntry.partialNotice || "",
-              fromUrlCache: true,
-              fetchedAt: cachedEntry.fetchedAt,
-              savedMode: cachedEntry.mode || session.mode,
-              savedSelectedSlug: cachedEntry.selectedListSlug || session.selectedListSlug,
-              queuePaused: Boolean(cachedEntry.queuePaused),
-            });
-            return;
-          } catch {
-            // Fall through to re-fetch or demo.
-          }
-        }
-        if (session.inputUrl) {
-          els.urlInput.value = session.inputUrl;
-          void generateFromInput(session.inputUrl);
-          return;
-        }
-      }
-    }
-
-    if (session.sessionKind === "import" && session.importedData?.user?.login && Array.isArray(session.importedData?.lists)) {
-      applyImportedData(session.importedData, session.importedSource || "Imported JSON", {
-        paused: Boolean(session.importedPaused),
-        savedMode: session.mode,
-        savedSelectedSlug: session.selectedListSlug,
-      });
+    if (session.viewSource === "gallery" && session.activeGalleryId) {
+      void loadGalleryEntryById(session.activeGalleryId, { fallbackToDemo: true });
       return;
     }
 
-    if (session.sessionKind === "demo-list") {
+    if (session.viewSource === "task" && session.activeTargetKey) {
+      const savedTask = readTaskState(session.activeTargetKey);
+      if (savedTask) {
+        if (session.mode === "lists" || session.mode === "overview") savedTask.mode = session.mode;
+        if (session.selectedListSlug) savedTask.selectedListSlug = session.selectedListSlug;
+        activateTaskInstance(savedTask, { fromLocalCache: Boolean(savedTask.data), autoRun: true });
+        return;
+      }
+      if (session.inputUrl) {
+        void startOrResumeUrlTarget(session.inputUrl, { autoResumePaused: false });
+        return;
+      }
+    }
+
+    if (session.viewSource === "demo-list") {
       void loadBuiltInDemo("go-chinese-nlp", { restoreView: true });
       return;
     }
@@ -1328,11 +1748,11 @@ function initEvents() {
   els.listSortSelect.value = state.listSort;
   els.maxReposSelect.value = String(state.maxRepos);
 
-  els.generateBtn.addEventListener("click", () => void generateFromInput(els.urlInput.value));
+  els.generateBtn.addEventListener("click", () => void startOrResumeUrlTarget(els.urlInput.value));
   els.urlInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      void generateFromInput(els.urlInput.value);
+      void startOrResumeUrlTarget(els.urlInput.value);
     }
   });
 
@@ -1345,64 +1765,106 @@ function initEvents() {
         void loadBuiltInDemo("go-chinese-nlp");
       } else {
         els.urlInput.value = preset;
-        void generateFromInput(preset);
+        void startOrResumeUrlTarget(preset);
       }
     });
   }
 
   els.recentCacheChips.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-cached-url]");
+    const btn = e.target.closest("button[data-cached-key]");
     if (!btn) return;
-    const url = btn.getAttribute("data-cached-url");
-    if (!url) return;
-    els.urlInput.value = url;
-    void generateFromInput(url);
+    const key = btn.getAttribute("data-cached-key");
+    if (!key) return;
+    const savedTask = readTaskState(key);
+    if (!savedTask) return;
+    activateTaskInstance(savedTask, { fromLocalCache: Boolean(savedTask.data), autoRun: true });
   });
 
   els.clearCacheBtn.addEventListener("click", () => {
-    stopTrendQueue({ resetSnapshot: false });
+    stopActiveTaskRunner({ clearTask: false });
     clearAllLocalCaches();
     try {
       localStorage.removeItem(STORAGE_KEYS.session);
     } catch {
       // Ignore storage restrictions.
     }
-    state.fromUrlCache = false;
+    state.fromLocalCache = false;
+    state.taskRunner.task = null;
     if (state.data) renderCurrentCard();
     renderRecentCacheBar();
+    els.queueDetailPanel.classList.add("studio-hidden");
     setBanner(
       "is-ok",
       state.lang === "en"
-        ? "Local URL and star-trend cache cleared. Click Refresh or switch URLs to fetch fresh data."
-        : "已清空本地 URL 与星标趋势缓存；点击「刷新列表」或切换链接可重新抓取。",
-      { showRefreshUrl: state.sessionKind === "url" && Boolean(state.currentTargetKey) }
+        ? "All local task state files and trend caches cleared."
+        : "已清空本地任务状态文件、URL 与星标趋势缓存；点击「刷新列表」或输入链接可重新入队。",
+      { showRefreshUrl: Boolean(state.currentParsed) }
     );
   });
 
-  els.pauseTrendsBtn.addEventListener("click", pauseTrendQueue);
-  els.loadTrendsBtn.addEventListener("click", () => void startTrendQueue());
+  els.pauseTrendsBtn.addEventListener("click", pauseActiveTask);
+  els.loadTrendsBtn.addEventListener("click", resumeActiveTask);
+  els.keepFallbackBtn.addEventListener("click", () => {
+    const task = state.taskRunner.task;
+    if (!task) return;
+    stopSourceProbingKeepCurrentData(task);
+    renderTaskStatusUI();
+    renderRecentCacheBar();
+  });
   els.refreshUrlBtn.addEventListener("click", () => {
     const targetUrl = els.urlInput.value || (state.currentParsed ? buildCanonicalStarsUrl(state.currentParsed) : "");
     if (targetUrl) {
-      void generateFromInput(targetUrl, { forceRefresh: true });
+      void startOrResumeUrlTarget(targetUrl, { forceRefresh: true });
     }
+  });
+  els.exportStateBtn.addEventListener("click", handleExportStateFile);
+  els.saveCacheBtn.addEventListener("click", saveCurrentViewToLocalCache);
+
+  els.galleryGrid.addEventListener("click", (e) => {
+    const copyBtn = e.target.closest("button[data-copy-gallery]");
+    if (copyBtn) {
+      e.stopPropagation();
+      const id = copyBtn.getAttribute("data-copy-gallery");
+      const url = buildGalleryShareUrl(window.location.href, id);
+      void copyTextToClipboard(url, copyBtn, state.lang === "en" ? "Short Link" : "短链");
+      return;
+    }
+    const card = e.target.closest("[data-gallery-id]");
+    if (!card) return;
+    const id = card.getAttribute("data-gallery-id");
+    if (id) void loadGalleryEntryById(id);
+  });
+
+  els.galleryGrid.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target.closest("[data-gallery-id]");
+    if (!card || e.target.closest("button[data-copy-gallery]")) return;
+    e.preventDefault();
+    const id = card.getAttribute("data-gallery-id");
+    if (id) void loadGalleryEntryById(id);
   });
 
   els.importJsonBtn.addEventListener("click", () => els.importJsonInput.click());
   els.importJsonInput.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    state.requestSeq += 1;
-    abortPendingUrlFetch();
-    stopTrendQueue();
     try {
-      const parsed = JSON.parse(await file.text());
-      if (!parsed?.user?.login || !Array.isArray(parsed?.lists)) {
-        throw new Error("Invalid JSON schema (expected { user, lists }).");
+      const rawObj = JSON.parse(await file.text());
+      const imported = parseImportedPayload(rawObj);
+      if (imported.kind === "taskState") {
+        const task = imported.taskState;
+        writeTaskState(task);
+        activateTaskInstance(task, { fromLocalCache: true, autoRun: !task.paused });
+      } else {
+        const task = createTaskStateFromData(imported.data, {
+          sourceLabel: `Imported JSON (${file.name})`,
+          paused: true,
+        });
+        writeTaskState(task);
+        activateTaskInstance(task, { fromLocalCache: false, autoRun: false });
       }
-      applyImportedData(parsed, `Imported JSON (${file.name})`, { paused: true });
     } catch (err) {
-      setBanner("is-error", `JSON import failed: ${err.message}`);
+      setBanner("is-error", `Import failed: ${err.message}`);
     } finally {
       els.importJsonInput.value = "";
     }
@@ -1413,7 +1875,7 @@ function initEvents() {
     if (!btn) return;
     state.mode = btn.dataset.mode;
     renderCurrentCard();
-    persistCurrentUrlViewState();
+    persistViewChangesToActiveTask();
   });
 
   els.themeSeg.addEventListener("click", (e) => {
@@ -1428,7 +1890,7 @@ function initEvents() {
     state.selectedListSlug = els.listSelect.value;
     state.mode = "lists";
     renderCurrentCard();
-    persistCurrentUrlViewState();
+    persistViewChangesToActiveTask();
   });
 
   els.listPillsRow.addEventListener("click", (e) => {
@@ -1437,7 +1899,7 @@ function initEvents() {
     state.selectedListSlug = btn.dataset.slug;
     state.mode = "lists";
     renderCurrentCard();
-    persistCurrentUrlViewState();
+    persistViewChangesToActiveTask();
   });
 
   els.repoSortSelect.addEventListener("change", () => {
@@ -1464,6 +1926,49 @@ function initEvents() {
     saveSessionState();
   });
 
+  els.shareSnapshotBtn.addEventListener("click", openShareModal);
+  els.shareModalClose.addEventListener("click", closeShareModal);
+  els.shareModal.addEventListener("click", (e) => {
+    if (e.target === els.shareModal) closeShareModal();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !els.shareModal.classList.contains("studio-hidden")) {
+      closeShareModal();
+    }
+  });
+  els.shareScopeSeg.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-scope]");
+    if (!btn) return;
+    state.shareScope = btn.dataset.scope === "current" ? "current" : "full";
+    void updateShareModalContent();
+  });
+  els.copyShareLinkBtn.addEventListener("click", () => {
+    if (!els.shareLinkInput.value) return;
+    els.shareLinkInput.select();
+    void copyTextToClipboard(
+      els.shareLinkInput.value,
+      els.copyShareLinkBtn,
+      (I18N[state.lang] || I18N.zh).copyLinkBtn
+    );
+  });
+  els.downloadGalleryJsonBtn.addEventListener("click", () => {
+    if (!state.data) return;
+    const { view, meta } = currentViewMeta();
+    const bundle = buildGalleryExportBundle({ data: state.data, view, meta });
+    triggerDownload(
+      new Blob([JSON.stringify(bundle.data, null, 2)], { type: "application/json;charset=utf-8" }),
+      `${bundle.id}.json`
+    );
+  });
+  els.copyGalleryEntryBtn.addEventListener("click", () => {
+    if (!els.galleryEntryPreview.textContent) return;
+    void copyTextToClipboard(
+      els.galleryEntryPreview.textContent,
+      els.copyGalleryEntryBtn,
+      (I18N[state.lang] || I18N.zh).copyGalleryEntryBtn
+    );
+  });
+
   els.exportPngBtn.addEventListener("click", handleExportPng);
   els.exportZipBtn.addEventListener("click", handleExportZip);
   els.exportHtmlBtn.addEventListener("click", handleExportHtml);
@@ -1479,19 +1984,50 @@ function initEvents() {
     applyLanguage();
   });
 
+  window.addEventListener("hashchange", () => {
+    const token = readSnapshotTokenFromLocation(window.location);
+    if (token) {
+      void loadFromSnapshotToken(token);
+    }
+  });
+
   const ro = new ResizeObserver(() => updatePreviewScale());
   ro.observe(els.previewViewport);
 }
 
-applyUiTheme();
-applyLanguage();
-initEvents();
+async function boot() {
+  applyUiTheme();
+  applyLanguage();
+  initEvents();
 
-const urlParams = new URLSearchParams(window.location.search);
-const queryUrl = urlParams.get("url") || urlParams.get("u");
-if (queryUrl) {
-  els.urlInput.value = queryUrl;
-  void generateFromInput(queryUrl);
-} else {
+  try {
+    state.galleryItems = await fetchGalleryIndex();
+  } catch {
+    state.galleryItems = [];
+  }
+  renderGalleryPanel();
+
+  const snapshotToken = readSnapshotTokenFromLocation(window.location);
+  if (snapshotToken) {
+    await loadFromSnapshotToken(snapshotToken);
+    return;
+  }
+
+  const urlParams = new URLSearchParams(window.location.search);
+  const galleryId = urlParams.get("gallery");
+  if (galleryId) {
+    await loadGalleryEntryById(galleryId, { fallbackToDemo: true });
+    return;
+  }
+
+  const queryUrl = urlParams.get("url") || urlParams.get("u");
+  if (queryUrl) {
+    els.urlInput.value = queryUrl;
+    await startOrResumeUrlTarget(queryUrl, { autoResumePaused: true });
+    return;
+  }
+
   restoreLastSessionOrDemo();
 }
+
+void boot();

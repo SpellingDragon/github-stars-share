@@ -1,0 +1,55 @@
+{
+  "user": {
+    "login": "torvalds",
+    "name": "Linus Torvalds",
+    "bio": "",
+    "avatarUrl": "https://avatars.githubusercontent.com/u/1024025?v=4&s=200",
+    "avatarDataUri": "",
+    "url": "https://github.com/torvalds",
+    "starsUrl": "https://github.com/torvalds?tab=stars",
+    "followers": 334766,
+    "totalStarred": 2
+  },
+  "lists": [
+    {
+      "id": "fallback-starred-torvalds",
+      "name": "Starred Repositories",
+      "slug": "starred-repositories",
+      "description": "@torvalds 近期公开 Star 仓库精选（基于公开 Stars 自动聚合）",
+      "isPrivate": false,
+      "isFallbackStarred": true,
+      "updatedAt": "",
+      "url": "https://github.com/torvalds?tab=stars",
+      "repoCount": 2,
+      "totalStars": 261085,
+      "repos": [
+        {
+          "nameWithOwner": "torvalds/linux",
+          "name": "linux",
+          "owner": "torvalds",
+          "description": "Linux kernel source tree",
+          "stargazerCount": 257843,
+          "url": "https://github.com/torvalds/linux",
+          "language": "C",
+          "languageColor": "#555555",
+          "topics": [],
+          "recentStars7d": 756,
+          "recentStars30d": 3512
+        },
+        {
+          "nameWithOwner": "subsurface/subsurface",
+          "name": "subsurface",
+          "owner": "subsurface",
+          "description": "This is the official upstream of the Subsurface divelog program",
+          "stargazerCount": 3242,
+          "url": "https://github.com/subsurface/subsurface",
+          "language": "C++",
+          "languageColor": "#f34b7d",
+          "topics": [],
+          "recentStars7d": 3,
+          "recentStars30d": 21
+        }
+      ]
+    }
+  ]
+}

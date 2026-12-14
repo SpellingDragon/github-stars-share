@@ -71,12 +71,14 @@ You can also pre-fill any target directly via query string:
 https://spellingdragon.github.io/github-stars-share/?url=https://github.com/stars/SpellingDragon/lists/go-chinese-nlp
 ```
 
-### Data Source Modes in the Browser
+### Data Source Modes & Public Sharing in the Browser
 
 | Mode | Auth Required | Fields &amp; Coverage | Notes |
 | :--- | :---: | :--- | :--- |
-| **Zero-Config Public Proxy + REST** | None | Public Star Lists when public proxy is reachable; automatic REST fallback (`Starred Repositories`) | Requires no Token or proxy setup; recent star trends run in an ordered queue with local `localStorage` cache, ETA, and auto-resume on rate-limit reset |
-| **Import `stars-data.json`** | None | Identical to exported CLI JSON | Works completely offline (can also run the trend queue on demand if trends are missing) |
+| **Dual-Queue Public Fetcher** | None | Public Star Lists via CORS proxies + automatic REST fallback (`Starred Repositories`) | Enters Queue 1 (list/page fetch with automatic backoff retry &amp; rate-limit wait) and feeds discovered repos into Queue 2 (30d/7d star trends), with live ETA, persisted state files (`localStorage` + exportable `.state.json`), and same-URL resume |
+| **Public Snapshot Links (`#s=...`)** | None | Self-contained compressed payload of the active card (including local-cache-only, partial, or imported versions) | Shareable URL that anyone can open directly without a Token, API quota, or backend |
+| **Static Showcase Gallery (`?gallery=...`)** | None | Pre-cached gallery entries under `docs/gallery/` | Ultra-short permanent URLs for featured overview atlases and topic cards |
+| **Import `stars-data.json` / State File** | None | CLI JSON (`{ user, lists }`) or exported `.state.json` | Works completely offline and can resume queued trend fetching on demand |
 
 > Need 100% `#topics` tags, private lists, or 5,000 req/hr bulk throughput? Use the **Local CLI (`stars_share.py`)** below (auto-reuses your local `gh` auth) and optionally import the generated `stars-data.json` into the Web Studio.
 
@@ -138,11 +140,13 @@ python3 stars_share.py --from-json docs/demo-data.json -t both
 github-stars-share/
 ├── docs/                     # Zero-build static Web Studio (GitHub Pages root)
 │   ├── index.html            # Main Studio page
-│   ├── app.js                # UI state, bilingual i18n, PNG/ZIP/HTML/JSON export
-│   ├── github-client.js      # URL parser, GraphQL, CORS proxy HTML parser & REST fallback
+│   ├── app.js                # UI state, bilingual i18n, gallery, snapshot & PNG/ZIP/HTML/JSON export
+│   ├── github-client.js      # URL parser, dual-queue fetcher, ETA & task state persistence
+│   ├── snapshot.js           # Compact deflate-raw share snapshot codec & static gallery loader
 │   ├── card-renderer.js      # Overview & List card HTML/CSS builders + offline QR SVG
 │   ├── styles.css            # Studio Light/Dark UI theme
 │   ├── demo-data.json        # Lightweight public demo dataset
+│   ├── gallery/              # Static Showcase Gallery index & cached snapshots
 │   ├── assets/               # Showcase & preview images
 │   └── vendor/               # Bundled modern-screenshot, qrcode-generator & JSZip
 ├── worker/

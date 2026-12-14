@@ -71,12 +71,14 @@ GitHub Star Lists 非常适合整理开源项目专题，但在社交媒体、�
 https://spellingdragon.github.io/github-stars-share/?url=https://github.com/stars/SpellingDragon/lists/go-chinese-nlp
 ```
 
-### 浏览器端数据源说明
+### 浏览器端数据源与公开分享能力
 
-| 数据模式 | 是否需要配置 | 字段完整度 | 说明 |
+| 模式 | 是否需要配置 | 数据范围 | 说明 |
 | :--- | :---: | :--- | :--- |
-| **免配置公开代理 + REST** | 不需要 | 公共代理可用时抓取公开清单，不可达时自动直连 REST 生成精选卡 | 无需填写 Token 或代理地址；近期星标趋势按队列有序抓取，支持 `localStorage` 本地缓存、预计完成时间显示与限额重置自动续抓 |
-| **导入 `stars-data.json`** | 不需要 | 与 CLI 导出 JSON 完全一致 | 支持纯离线渲染与二次导出，缺失趋势时也可按队列自动补齐 |
+| **双级排队抓取引擎** | 不需要 | 公开代理抓 Star Lists，受阻时自动退避重试或 REST 兜底 | 请求先进入队列一（列表抓取与退避/限额重置等待），消费到仓库后自动送入队列二（7d/30d 趋势拉取），实时估算完成时间并持久化状态文件（支持同 URL 自动恢复与导出 `.state.json`） |
+| **公开快照链接（`#s=...`）** | 不需要 | 自包含当前卡片渲染数据（含仅本地缓存、半途排队、导入 JSON 版本） | 全网任何人免 Token、零 API 消耗打开即看完全一致的宣传图，并可转存至本地缓存 |
+| **静态精选画廊（`?gallery=...`）** | 不需要 | `docs/gallery/` 内置静态快照作品 | 提供极短永久访问链接，开箱即览总览图谱与热门专题卡，支持导出新增画廊条目 |
+| **导入 `stars-data.json` / 状态文件** | 不需要 | CLI 导出 JSON 或工作台任务状态文件 | 支持纯离线渲染、二次导出，以及从导出的状态文件继续消费未完队列 |
 
 > 如需获取 100% `#topics` 标签、私有清单或高速拉取大量仓库，可使用下方 **本地 CLI 命令行（`stars_share.py`）**（自动复用本机 `gh` 登录态），生成的 `stars-data.json` 也可直接导入 Web 工作台渲染。
 
@@ -138,11 +140,13 @@ python3 stars_share.py --from-json docs/demo-data.json -t both
 github-stars-share/
 ├── docs/                     # 纯静态 Web 生成器（直接作为 GitHub Pages 根目录）
 │   ├── index.html            # 页面入口
-│   ├── app.js                # 状态管理、双语切换与 PNG/ZIP/HTML/JSON 导出
-│   ├── github-client.js      # URL 解析、GraphQL、公共代理 HTML 解析与 REST 降级
+│   ├── app.js                # 状态管理、画廊/快照视图、双语切换与 PNG/ZIP/HTML/JSON 导出
+│   ├── github-client.js      # URL 解析、双级队列引擎、ETA 估算与状态文件持久化
+│   ├── snapshot.js           # 自包含压缩快照编解码与静态画廊加载器
 │   ├── card-renderer.js      # 总览图谱与专题卡片模板、内置离线二维码生成
 │   ├── styles.css            # 控制台浅色/深色样式
 │   ├── demo-data.json        # 轻量公开示例数据
+│   ├── gallery/              # 静态精选画廊索引与快照数据
 │   ├── assets/               # README 预览与全景宣传图
 │   └── vendor/               # 本地打包的 modern-screenshot、qrcode-generator 与 JSZip
 ├── worker/

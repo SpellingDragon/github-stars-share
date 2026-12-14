@@ -60,10 +60,47 @@
         <div id="status-actions" class="studio-inline-row studio-hidden">
           <button type="button" id="pause-trends-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="pauseTrendsBtn">暂停队列</button>
           <button type="button" id="load-trends-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="loadTrendsBtn">继续队列</button>
+          <button type="button" id="keep-fallback-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="keepFallbackBtn">保留当前结果</button>
           <button type="button" id="refresh-url-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="refreshUrlBtn">刷新列表</button>
+          <button type="button" id="export-state-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="exportStateBtn">导出状态文件</button>
+          <button type="button" id="save-cache-btn" class="studio-btn studio-btn-sm studio-hidden" data-i18n="saveCacheBtn">保存到本地缓存</button>
         </div>
       </div>
+
+      <div id="queue-detail-panel" class="studio-queue-panel studio-hidden">
+        <div class="studio-queue-grid">
+          <div class="studio-queue-card">
+            <div class="studio-queue-head">
+              <span id="q1-title" class="studio-queue-title" data-i18n="q1Title">队列一 · 列表抓取</span>
+              <span id="q1-badge" class="studio-queue-badge">-</span>
+            </div>
+            <div class="studio-progress-track"><div id="q1-bar" class="studio-progress-fill" style="width:0%"></div></div>
+            <div id="q1-meta" class="studio-queue-meta">-</div>
+          </div>
+          <div class="studio-queue-card">
+            <div class="studio-queue-head">
+              <span id="q2-title" class="studio-queue-title" data-i18n="q2Title">队列二 · 仓库趋势</span>
+              <span id="q2-badge" class="studio-queue-badge">-</span>
+            </div>
+            <div class="studio-progress-track"><div id="q2-bar" class="studio-progress-fill" style="width:0%"></div></div>
+            <div id="q2-meta" class="studio-queue-meta">-</div>
+          </div>
+        </div>
+        <div id="queue-eta-foot" class="studio-queue-foot"></div>
+      </div>
     </section>
+
+    <details id="gallery-details" class="studio-panel studio-gallery-panel" open>
+      <summary class="studio-gallery-summary">
+        <div class="studio-gallery-title-wrap">
+          <span class="studio-gallery-chevron">▸</span>
+          <strong data-i18n="galleryTitle">精选画廊 Showcase</strong>
+          <span class="studio-gallery-sub" data-i18n="gallerySub">免 Token 直接查看公开发布与缓存快照作品（支持短链分享）</span>
+        </div>
+        <span id="gallery-count-pill" class="studio-queue-badge"></span>
+      </summary>
+      <div id="gallery-grid" class="studio-gallery-grid"></div>
+    </details>
 
     <section class="studio-panel">
       <div class="studio-controls">
@@ -127,7 +164,8 @@
         </div>
 
         <div class="studio-export-actions">
-          <button type="button" id="export-png-btn" class="studio-btn studio-btn-primary studio-btn-sm" data-i18n="exportPngBtn">下载当前 PNG (2x)</button>
+          <button type="button" id="share-snapshot-btn" class="studio-btn studio-btn-primary studio-btn-sm" data-i18n="shareSnapshotBtn">公开分享链接</button>
+          <button type="button" id="export-png-btn" class="studio-btn studio-btn-sm" data-i18n="exportPngBtn">下载 PNG (2x)</button>
           <button type="button" id="export-zip-btn" class="studio-btn studio-btn-sm" data-i18n="exportZipBtn">批量导出 ZIP</button>
           <button type="button" id="export-html-btn" class="studio-btn studio-btn-sm" data-i18n="exportHtmlBtn">导出 HTML</button>
           <button type="button" id="export-json-btn" class="studio-btn studio-btn-sm" data-i18n="exportJsonBtn">导出 JSON</button>
@@ -149,6 +187,45 @@
         </div>
       </div>
     </section>
+  </div>
+
+  <div id="share-modal" class="studio-modal-backdrop studio-hidden" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div class="studio-modal">
+      <div class="studio-modal-head">
+        <div>
+          <h2 id="share-modal-title" data-i18n="shareModalTitle">公开分享当前宣传图</h2>
+          <p id="share-modal-sub" data-i18n="shareModalSub">生成的链接自包含当前渲染数据（含仅本地缓存/部分排队/导入数据），任何访客免 Token 打开即看完全一致的画面。</p>
+        </div>
+        <button type="button" id="share-modal-close" class="studio-btn studio-btn-sm" aria-label="Close">✕</button>
+      </div>
+
+      <div class="studio-share-section">
+        <div class="studio-share-scope-row">
+          <div id="share-scope-seg" class="studio-seg">
+            <button type="button" data-scope="full" class="is-active" data-i18n="shareScopeFull">完整数据快照</button>
+            <button type="button" data-scope="current" data-i18n="shareScopeCurrent">轻量视图快照</button>
+          </div>
+          <span id="share-size-badge" class="studio-queue-badge"></span>
+        </div>
+
+        <div class="studio-input-row" style="margin-top:10px;">
+          <input id="share-link-input" class="studio-url-input" type="text" readonly/>
+          <button type="button" id="copy-share-link-btn" class="studio-btn studio-btn-primary" data-i18n="copyLinkBtn">复制分享链接</button>
+          <a id="open-share-link-btn" class="studio-btn" target="_blank" rel="noopener" data-i18n="openLinkBtn">新窗口查看</a>
+        </div>
+        <div id="share-link-hint" class="studio-share-hint"></div>
+      </div>
+
+      <details class="studio-gallery-export">
+        <summary data-i18n="galleryContributeTitle">投稿到静态精选画廊（获取 ?gallery=... 永久短链）</summary>
+        <p class="studio-share-hint" data-i18n="galleryContributeHint">导出数据 JSON 并添加到仓库 docs/gallery/index.json 后，即可对全网提供极短的永久画廊访问链接。</p>
+        <div class="studio-inline-row" style="margin-top:8px;flex-wrap:wrap;">
+          <button type="button" id="download-gallery-json-btn" class="studio-btn studio-btn-sm" data-i18n="downloadGalleryJsonBtn">下载画廊数据 JSON</button>
+          <button type="button" id="copy-gallery-entry-btn" class="studio-btn studio-btn-sm" data-i18n="copyGalleryEntryBtn">复制 index.json 条目</button>
+        </div>
+        <pre id="gallery-entry-preview" class="studio-code-pre"></pre>
+      </details>
+    </div>
   </div>
 
   <div id="export-offscreen" class="studio-export-offscreen" aria-hidden="true"></div>

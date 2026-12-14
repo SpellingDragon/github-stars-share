@@ -5,6 +5,7 @@ export const TREND_CACHE_KEY = "gh_stars_share_trend_cache_v1";
 export const TREND_UNAVAILABLE_CACHE_KEY = "gh_stars_share_trend_unavailable_v1";
 export const RATE_LIMIT_CACHE_KEY = "gh_stars_share_rate_limit_v1";
 export const URL_CACHE_KEY = "gh_stars_share_url_cache_v1";
+export const TASK_STATE_CACHE_KEY = "gh_stars_share_task_state_v1";
 export const TREND_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const URL_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const TREND_UNAVAILABLE_TTL_MS = 30 * 60 * 1000;
@@ -13,9 +14,9 @@ const TREND_UNAVAILABLE_MAX_ENTRIES = 500;
 const URL_CACHE_MAX_ENTRIES = 12;
 const RATE_LIMIT_STALE_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_ITEM_MS = 650;
-const DEFAULT_TOKEN_CONCURRENCY = 4;
+const DEFAULT_SOURCE_STEP_MS = 1400;
 
-const LANG_COLORS = {
+export const LANG_COLORS = {
   Python: "#3572A5",
   Go: "#00ADD8",
   TypeScript: "#3178c6",
@@ -512,8 +513,11 @@ async function fetchHtmlViaProxy(targetUrl, customProxy, signal = null) {
     }
   }
 
+  const raceController = new AbortController();
+  const onOuterAbort = () => raceController.abort();
+  signal?.addEventListener("abort", onOuterAbort, { once: true });
   try {
-    return await Promise.any(endpoints.map((ep) => probeProxyEndpoint(ep, 12000, signal)));
+    return await Promise.any(endpoints.map((ep) => probeProxyEndpoint(ep, 12000, raceController.signal)));
   } catch (aggErr) {
     if (signal?.aborted) throw makeAbortError();
     const errs = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
@@ -522,6 +526,9 @@ async function fetchHtmlViaProxy(targetUrl, customProxy, signal = null) {
     }
     const msgs = errs.map((e) => (e?.name === "AbortError" ? "public proxy timeout" : e?.message || "failed"));
     throw new Error(msgs.join("; ") || "CORS proxy request failed");
+  } finally {
+    raceController.abort();
+    signal?.removeEventListener("abort", onOuterAbort);
   }
 }
 
@@ -765,81 +772,89 @@ function extractRateLimitFromResponse(resp, retryAfterSec = 0) {
   return { limit, remaining, reset };
 }
 
-async function fetchFullListHtml(username, slug, customProxy, summary = null, signal = null) {
-  const baseUrl = `https://github.com/stars/${username}/lists/${slug}`;
-  let pageUrl = baseUrl;
-  let meta = null;
-  const allRepos = [];
-  const seen = new Set();
-
-  for (let page = 0; page < 5 && pageUrl; page++) {
-    if (signal?.aborted) throw makeAbortError();
-    const { html, proxyLabel } = await fetchHtmlViaProxy(pageUrl, customProxy, signal);
-    const parsed = parseListPageHtml(html, username, slug);
-    if (!meta) meta = { ...parsed, proxyLabel };
-    for (const r of parsed.repos) {
-      if (!seen.has(r.nameWithOwner)) {
-        seen.add(r.nameWithOwner);
-        allRepos.push(r);
-      }
+async function fetchRestJson(url, signal = null, timeoutMs = 15000) {
+  let linked;
+  try {
+    linked = createLinkedAbortControl(signal, timeoutMs);
+    const resp = await fetch(url, {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: linked.signal,
+    });
+    const text = await resp.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
     }
-    pageUrl = parsed.nextUrl;
-  }
 
-  return {
-    list: {
-      id: summary?.id || `html-${username}-${slug}`,
-      name: summary?.name || meta?.name || slug,
-      slug,
-      description: summary?.description || meta?.description || "",
-      isPrivate: false,
-      updatedAt: "",
-      url: baseUrl,
-      repoCount: allRepos.length,
-      totalStars: allRepos.reduce((sum, r) => sum + r.stargazerCount, 0),
-      repos: allRepos,
-    },
-    avatarUrl: meta?.avatarUrl || "",
-    proxyLabel: meta?.proxyLabel || "CORS Proxy",
-  };
+    const retryAfterHeader = resp.headers.get("retry-after");
+    const ra = retryAfterHeader !== null && retryAfterHeader !== "" ? Number(retryAfterHeader) : NaN;
+    const retryAfterSec = Number.isFinite(ra) && ra > 0 ? ra : 0;
+    const rate = extractRateLimitFromResponse(resp, retryAfterSec);
+    if (rate.remaining !== null || rate.limit !== null) {
+      writePersistedRateLimit(rate);
+    }
+
+    if (resp.status === 404) {
+      return { ok: false, notFound: true, rateLimited: false, networkError: false, httpStatus: 404, rate, message: json?.message || "Not Found" };
+    }
+    if (
+      (resp.status === 403 || resp.status === 429) &&
+      (rate.remaining === 0 || retryAfterSec > 0 || /rate limit|secondary rate/i.test(json?.message || ""))
+    ) {
+      writePersistedRateLimit({ ...rate, remaining: 0 });
+      const minWaitSec = retryAfterSec > 0 ? retryAfterSec : rate.remaining !== 0 ? 60 : 0;
+      return {
+        ok: false,
+        notFound: false,
+        rateLimited: true,
+        networkError: false,
+        httpStatus: resp.status,
+        rate: { ...rate, remaining: 0 },
+        minWaitSec,
+        message: json?.message || "GitHub REST API anonymous rate limit exceeded (60 req/hr)",
+      };
+    }
+    if (!resp.ok || json === null) {
+      return {
+        ok: false,
+        notFound: false,
+        rateLimited: false,
+        networkError: false,
+        httpStatus: resp.status,
+        rate,
+        message: json?.message || `GitHub REST (${resp.status})`,
+      };
+    }
+    return { ok: true, data: json, httpStatus: resp.status, rate };
+  } catch (err) {
+    if (signal?.aborted) throw makeAbortError();
+    return {
+      ok: false,
+      notFound: false,
+      rateLimited: false,
+      networkError: true,
+      httpStatus: 0,
+      rate: { limit: null, remaining: null, reset: null },
+      message: err?.message || "Network error",
+    };
+  } finally {
+    linked?.cleanup();
+  }
 }
 
-async function fetchRestProfileAndStarred(username, signal = null) {
-  const userRes = await fetchJsonWithTimeout(
+async function fetchRestUserProfile(username, signal = null) {
+  const res = await fetchRestJson(
     `https://api.github.com/users/${encodeURIComponent(username)}`,
-    { signal },
+    signal,
     12000
   );
-  const userRate = extractRateLimitFromResponse(userRes.resp);
-  if (userRate.remaining !== null || userRate.limit !== null) {
-    writePersistedRateLimit(userRate);
-  }
-  if (!userRes.resp.ok || !userRes.json) {
-    if (userRes.resp.status === 403 && /rate limit/i.test(userRes.json?.message || "")) {
-      writePersistedRateLimit({ ...userRate, remaining: 0 });
-      throw new Error("GitHub REST API anonymous rate limit exceeded (60 req/hr)");
-    }
-    throw new Error(userRes.json?.message || `GitHub REST /users/${username} (${userRes.resp.status})`);
-  }
-  const u = userRes.json;
-  const starRes = await fetchJsonWithTimeout(
-    `https://api.github.com/users/${encodeURIComponent(username)}/starred?per_page=100`,
-    { headers: { Accept: "application/vnd.github+json" }, signal },
-    15000
-  );
-  const starRate = extractRateLimitFromResponse(starRes.resp);
-  if (starRate.remaining !== null || starRate.limit !== null) {
-    writePersistedRateLimit(starRate);
-  }
-  if (!starRes.resp.ok || !Array.isArray(starRes.json)) {
-    if (starRes.resp.status === 403 && /rate limit/i.test(starRes.json?.message || "")) {
-      writePersistedRateLimit({ ...starRate, remaining: 0 });
-      throw new Error("GitHub REST API anonymous rate limit exceeded (60 req/hr)");
-    }
-    throw new Error(starRes.json?.message || `GitHub REST starred (${starRes.resp.status})`);
-  }
-  const starredRepos = starRes.json.map(normalizeRestRepo).filter(Boolean);
+  if (!res.ok) return res;
+  const u = res.data;
   return {
+    ok: true,
+    rate: res.rate,
     user: {
       login: u.login || username,
       name: (u.name || "").trim(),
@@ -849,203 +864,66 @@ async function fetchRestProfileAndStarred(username, signal = null) {
       url: u.html_url || `https://github.com/${username}`,
       starsUrl: `https://github.com/${u.login || username}?tab=stars`,
       followers: Number(u.followers || 0),
-      totalStarred: starredRepos.length,
+      totalStarred: 0,
     },
-    starredRepos,
   };
 }
 
-async function mapWithConcurrency(items, limit, worker, signal = null) {
-  const results = new Array(items.length);
-  let idx = 0;
-  async function run() {
-    while (idx < items.length && !signal?.aborted) {
-      const current = idx++;
-      results[current] = await worker(items[current], current);
-    }
+async function fetchRestStarredRepos(username, signal = null, existingUser = null) {
+  let user = existingUser?.login ? cloneJsonData(existingUser) : null;
+  if (!user || !user.avatarUrl) {
+    const profileRes = await fetchRestUserProfile(username, signal);
+    if (!profileRes.ok) return profileRes;
+    user = profileRes.user;
   }
-  const workers = Array.from({ length: Math.min(limit, items.length) }, () => run());
-  await Promise.all(workers);
-  return results;
+
+  const starRes = await fetchRestJson(
+    `https://api.github.com/users/${encodeURIComponent(user.login || username)}/starred?per_page=100`,
+    signal,
+    15000
+  );
+  if (!starRes.ok) return { ...starRes, partialUser: user };
+  if (!Array.isArray(starRes.data)) {
+    return {
+      ok: false,
+      notFound: false,
+      rateLimited: false,
+      networkError: false,
+      httpStatus: starRes.httpStatus,
+      rate: starRes.rate,
+      partialUser: user,
+      message: "Unexpected GitHub REST starred payload",
+    };
+  }
+  const starredRepos = starRes.data.map(normalizeRestRepo).filter(Boolean);
+  user.totalStarred = Math.max(Number(user.totalStarred || 0), starredRepos.length);
+  return {
+    ok: true,
+    user,
+    starredRepos,
+    rate: starRes.rate,
+  };
 }
 
-export async function fetchViaHtmlOrRest({ username, listSlug, customProxy, signal = null, onStatus }) {
-  if (signal?.aborted) throw makeAbortError();
-  if (listSlug) {
-    onStatus?.(`Fetching Star List @${username}/${listSlug} via ${customProxy ? "custom proxy" : "public proxy"}...`);
-    let listResult;
-    try {
-      listResult = await fetchFullListHtml(username, listSlug, customProxy, null, signal);
-    } catch (err) {
-      if (signal?.aborted || err?.name === "AbortError") throw makeAbortError();
-      if (err?.message === "NOT_FOUND") {
-        throw new Error(`Star list "${listSlug}" not found for @${username} (or it is private).`);
-      }
-      throw new Error(
-        `暂时无法拉取 @${username} 的专题清单（${err.message}），请稍后重试或导入本地 stars-data.json。`
-      );
-    }
+async function fetchUserStarsTabOnce(username, customProxy, signal = null) {
+  const { html, proxyLabel } = await fetchHtmlViaProxy(
+    `https://github.com/${username}?tab=stars`,
+    customProxy,
+    signal
+  );
+  return {
+    parsed: parseUserStarsTabHtml(html, username),
+    proxyLabel,
+  };
+}
 
-    let userInfo = null;
-    try {
-      const restUser = await fetchJsonWithTimeout(
-        `https://api.github.com/users/${encodeURIComponent(username)}`,
-        { signal },
-        8000
-      );
-      const restRate = extractRateLimitFromResponse(restUser.resp);
-      if (restRate.remaining !== null || restRate.limit !== null) {
-        writePersistedRateLimit(restRate);
-      }
-      if (restUser.resp.ok && restUser.json) {
-        const u = restUser.json;
-        userInfo = {
-          login: u.login || username,
-          name: (u.name || "").trim(),
-          bio: (u.bio || "").trim(),
-          avatarUrl: u.avatar_url || listResult.avatarUrl || "",
-          avatarDataUri: "",
-          url: u.html_url || `https://github.com/${username}`,
-          starsUrl: `https://github.com/${u.login || username}?tab=stars`,
-          followers: Number(u.followers || 0),
-          totalStarred: 0,
-        };
-      }
-    } catch (err) {
-      if (signal?.aborted || err?.name === "AbortError") throw makeAbortError();
-      // Optional REST profile enrichment failed; fall back to basic identity below.
-    }
-
-    if (!userInfo) {
-      userInfo = {
-        login: username,
-        name: "",
-        bio: "",
-        avatarUrl: listResult.avatarUrl || "",
-        avatarDataUri: "",
-        url: `https://github.com/${username}`,
-        starsUrl: `https://github.com/${username}?tab=stars`,
-        followers: 0,
-        totalStarred: 0,
-      };
-    }
-
-    userInfo.avatarDataUri = await fetchAvatarAsDataUri(userInfo.avatarUrl, signal);
-    return {
-      data: { user: userInfo, lists: [listResult.list] },
-      sourceLabel: `Public HTML (${listResult.proxyLabel})`,
-      partialNotice: "",
-    };
-  }
-
-  onStatus?.(`Fetching @${username}?tab=stars via public proxy...`);
-  let tabParsed = null;
-  let tabProxyLabel = "";
-  let proxyFailure = null;
-
-  try {
-    const { html, proxyLabel } = await fetchHtmlViaProxy(`https://github.com/${username}?tab=stars`, customProxy, signal);
-    tabProxyLabel = proxyLabel;
-    tabParsed = parseUserStarsTabHtml(html, username);
-  } catch (err) {
-    if (signal?.aborted || err?.name === "AbortError") throw makeAbortError();
-    if (err?.message === "NOT_FOUND") {
-      throw new Error(`GitHub user not found: @${username}`);
-    }
-    proxyFailure = err;
-  }
-
-  if (tabParsed && tabParsed.listSummaries.length > 0) {
-    const summaries = tabParsed.listSummaries;
-    let done = 0;
-    const fetchedLists = await mapWithConcurrency(
-      summaries,
-      3,
-      async (summary) => {
-        onStatus?.(`Fetching list ${++done}/${summaries.length}: ${summary.name}...`);
-        try {
-          const res = await fetchFullListHtml(tabParsed.user.login, summary.slug, customProxy, summary, signal);
-          return res.list;
-        } catch (err) {
-          if (signal?.aborted || err?.name === "AbortError") throw makeAbortError();
-          return null;
-        }
-      },
-      signal
-    );
-    if (signal?.aborted) throw makeAbortError();
-
-    const lists = fetchedLists.filter((l) => l && l.repos.length > 0);
-    if (lists.length > 0) {
-      tabParsed.user.avatarDataUri = await fetchAvatarAsDataUri(tabParsed.user.avatarUrl, signal);
-      const skipped = fetchedLists.length - lists.length;
-      const noticeParts = [];
-      if (skipped > 0) {
-        noticeParts.push(`其中 ${skipped} 个列表因代理超时或为空未完整加载。`);
-      }
-      return {
-        data: { user: tabParsed.user, lists },
-        sourceLabel: `Public HTML (${tabProxyLabel})`,
-        partialNotice: noticeParts.join(" "),
-      };
-    }
-  }
-
-  onStatus?.(`Trying direct GitHub REST API for @${username} starred repos...`);
-  try {
-    const rest = await fetchRestProfileAndStarred(username, signal);
-    if (!rest.starredRepos.length) {
-      throw new Error(`No public Star Lists or starred repositories found for @${username}.`);
-    }
-    rest.user.avatarDataUri = await fetchAvatarAsDataUri(rest.user.avatarUrl, signal);
-    const fallbackList = {
-      id: `fallback-starred-${rest.user.login}`,
-      name: "Starred Repositories",
-      slug: "starred-repositories",
-      description: `@${rest.user.login} 近期公开 Star 仓库精选（基于公开 Stars 自动聚合）`,
-      isPrivate: false,
-      isFallbackStarred: true,
-      updatedAt: "",
-      url: rest.user.starsUrl,
-      repoCount: rest.starredRepos.length,
-      totalStars: rest.starredRepos.reduce((sum, r) => sum + r.stargazerCount, 0),
-      repos: rest.starredRepos,
-    };
-    return {
-      data: { user: rest.user, lists: [fallbackList] },
-      sourceLabel: "GitHub REST API (Starred Fallback)",
-      partialNotice: proxyFailure
-        ? "公共列表抓取暂不可用，已自动直连 GitHub 公开数据生成近期 Star 精选卡。"
-        : "",
-    };
-  } catch (restErr) {
-    if (signal?.aborted || restErr?.name === "AbortError") throw makeAbortError();
-    if (tabParsed && tabParsed.starredRepos.length > 0) {
-      tabParsed.user.avatarDataUri = await fetchAvatarAsDataUri(tabParsed.user.avatarUrl, signal);
-      const fallbackList = {
-        id: `fallback-starred-${tabParsed.user.login}`,
-        name: "Starred Repositories",
-        slug: "starred-repositories",
-        description: `@${tabParsed.user.login} 近期公开 Star 仓库精选`,
-        isPrivate: false,
-        isFallbackStarred: true,
-        updatedAt: "",
-        url: tabParsed.user.starsUrl,
-        repoCount: tabParsed.starredRepos.length,
-        totalStars: tabParsed.starredRepos.reduce((sum, r) => sum + r.stargazerCount, 0),
-        repos: tabParsed.starredRepos,
-      };
-      return {
-        data: { user: tabParsed.user, lists: [fallbackList] },
-        sourceLabel: `Public HTML (${tabProxyLabel})`,
-        partialNotice: "已从公开 Stars 页解析近期加星仓库。",
-      };
-    }
-
-    throw new Error(
-      `暂无法获取 @${username} 的公开 Stars 数据（${proxyFailure ? `公开代理: ${proxyFailure.message}；` : ""}REST: ${restErr.message}），请稍后重试或导入离线 stars-data.json。`
-    );
-  }
+async function fetchListPageOnce(username, slug, pageUrl, customProxy, signal = null) {
+  const targetUrl = pageUrl || `https://github.com/stars/${username}/lists/${slug}`;
+  const { html, proxyLabel } = await fetchHtmlViaProxy(targetUrl, customProxy, signal);
+  return {
+    parsed: parseListPageHtml(html, username, slug),
+    proxyLabel,
+  };
 }
 
 function cloneJsonData(val) {
@@ -1222,57 +1100,316 @@ export function getCachedUnavailableRepoSet(data, nowMs = Date.now()) {
   return found;
 }
 
-export function readUrlCacheMap(nowMs = Date.now()) {
-  const parsed = readStorageObject(URL_CACHE_KEY);
-  if (!parsed) return {};
+function makeInitialSourceItems(parsed) {
+  if (!parsed?.username) return [];
+  if (parsed.listSlug) {
+    return [
+      {
+        id: `list:${parsed.listSlug}:p1`,
+        kind: "list_page",
+        username: parsed.username,
+        listSlug: parsed.listSlug,
+        page: 1,
+        pageUrl: buildCanonicalStarsUrl(parsed),
+        summary: null,
+        optional: false,
+        attempts: 0,
+        nextRetryAt: 0,
+        lastError: "",
+      },
+      {
+        id: `profile:${parsed.username}`,
+        kind: "rest_profile",
+        username: parsed.username,
+        optional: true,
+        attempts: 0,
+        nextRetryAt: 0,
+        lastError: "",
+      },
+    ];
+  }
+  return [
+    {
+      id: `user_tab:${parsed.username}`,
+      kind: "user_tab",
+      username: parsed.username,
+      optional: false,
+      attempts: 0,
+      nextRetryAt: 0,
+      lastError: "",
+    },
+  ];
+}
+
+function normalizeTaskState(raw, nowMs = Date.now()) {
+  if (!raw || typeof raw !== "object" || !raw.targetKey) return null;
+  const parsed = raw.parsed?.username
+    ? { username: String(raw.parsed.username), listSlug: raw.parsed.listSlug ? String(raw.parsed.listSlug) : null }
+    : raw.data?.user?.login
+      ? { username: String(raw.data.user.login), listSlug: raw.targetKey.startsWith("list:") ? String(raw.selectedListSlug || "") || null : null }
+      : null;
+  if (!parsed?.username) return null;
+
+  const data = raw.data?.user?.login && Array.isArray(raw.data?.lists) ? cloneJsonData(raw.data) : null;
+  if (data) hydrateRecentStarsFromCache(data, nowMs);
+
+  const sq = raw.sourceQueue && typeof raw.sourceQueue === "object" ? raw.sourceQueue : {};
+  const rq = raw.repoQueue && typeof raw.repoQueue === "object" ? raw.repoQueue : {};
+  const sqItems = Array.isArray(sq.items) ? cloneJsonData(sq.items) : [];
+  const sqStatus = sq.status || (sqItems.length ? "queued" : "done");
+  const persistedRate = readPersistedRateLimit(nowMs);
+
+  const task = {
+    version: 1,
+    taskId: String(raw.taskId || `task_${nowMs.toString(36)}`),
+    targetKey: String(raw.targetKey),
+    canonicalUrl: String(raw.canonicalUrl || buildCanonicalStarsUrl(parsed)),
+    inputUrl: String(raw.inputUrl || raw.canonicalUrl || buildCanonicalStarsUrl(parsed)),
+    parsed,
+    createdAt: Number(raw.createdAt || raw.fetchedAt || nowMs),
+    updatedAt: Number(raw.updatedAt || raw.fetchedAt || nowMs),
+    fetchedAt: Number(raw.fetchedAt || raw.updatedAt || nowMs),
+    lastVisitedAt: Number(raw.lastVisitedAt || raw.updatedAt || raw.fetchedAt || nowMs),
+    status: String(raw.status || (sqItems.length ? "queued" : "completed")),
+    paused: Boolean(raw.paused),
+    mode: raw.mode === "lists" ? "lists" : raw.mode === "overview" ? "overview" : parsed.listSlug ? "lists" : "overview",
+    selectedListSlug: String(raw.selectedListSlug || parsed.listSlug || data?.lists?.[0]?.slug || ""),
+    sourceLabel: String(raw.sourceLabel || ""),
+    partialNotice: String(raw.partialNotice || ""),
+    data,
+    sourceQueue: {
+      status: sqStatus,
+      items: sqItems,
+      completedCount: Number(sq.completedCount || 0),
+      totalPlanned: Math.max(Number(sq.totalPlanned || 0), Number(sq.completedCount || 0) + sqItems.length),
+      nextRetryAt: Number(sq.nextRetryAt || 0),
+      lastError: String(sq.lastError || ""),
+      avgStepMs: Number(sq.avgStepMs) >= 100 ? Number(sq.avgStepMs) : DEFAULT_SOURCE_STEP_MS,
+      expectedRepoHint: Number(sq.expectedRepoHint || 0),
+    },
+    repoQueue: {
+      status: String(rq.status || "idle"),
+      pendingRepos: Array.isArray(rq.pendingRepos) ? [...new Set(rq.pendingRepos.filter(Boolean))] : [],
+      enqueuedRepos: Array.isArray(rq.enqueuedRepos) ? [...new Set(rq.enqueuedRepos.filter(Boolean))] : [],
+      fetchedCount: Number(rq.fetchedCount || 0),
+      failedCount: Number(rq.failedCount || 0),
+      nextRetryAt: Number(rq.nextRetryAt || 0),
+      lastError: String(rq.lastError || ""),
+      avgItemMs: Number(rq.avgItemMs) >= 50 ? Number(rq.avgItemMs) : persistedRate?.avgItemMs || DEFAULT_ITEM_MS,
+      currentRepo: String(rq.currentRepo || ""),
+    },
+    eta: raw.eta && typeof raw.eta === "object" ? cloneJsonData(raw.eta) : null,
+  };
+
+  if (task.data) {
+    enqueueDataReposToTask(task, nowMs);
+  }
+  const hasPendingWork = task.sourceQueue.items.length > 0 || task.repoQueue.pendingRepos.length > 0;
+  if (!hasPendingWork && task.sourceQueue.status !== "not_found") {
+    task.paused = false;
+    task.status = "completed";
+    task.repoQueue.status = "done";
+  } else if (task.paused) {
+    task.status = "paused";
+  } else if (task.status === "paused") {
+    task.status = "queued";
+  }
+  recomputeTaskEta(task, nowMs);
+  return task;
+}
+
+function normalizeLegacyUrlCacheEntry(key, entry, nowMs = Date.now()) {
+  if (!entry?.data?.user?.login || !Array.isArray(entry.data?.lists)) return null;
+  const parsed = key.startsWith("list:")
+    ? {
+        username: entry.data.user.login,
+        listSlug: entry.selectedListSlug || entry.data.lists[0]?.slug || null,
+      }
+    : { username: entry.data.user.login, listSlug: null };
+  return normalizeTaskState(
+    {
+      targetKey: key,
+      canonicalUrl: entry.canonicalUrl || buildCanonicalStarsUrl(parsed),
+      inputUrl: entry.inputUrl || entry.canonicalUrl || "",
+      parsed,
+      createdAt: entry.fetchedAt,
+      updatedAt: entry.fetchedAt,
+      fetchedAt: entry.fetchedAt,
+      lastVisitedAt: entry.lastVisitedAt || entry.fetchedAt,
+      paused: Boolean(entry.queuePaused),
+      mode: entry.mode || (parsed.listSlug ? "lists" : "overview"),
+      selectedListSlug: entry.selectedListSlug || parsed.listSlug || "",
+      sourceLabel: entry.sourceLabel || "Local Cache",
+      partialNotice: entry.partialNotice || "",
+      data: entry.data,
+      sourceQueue: { status: "done", items: [], completedCount: 1, totalPlanned: 1 },
+      repoQueue: { status: "idle", pendingRepos: [], enqueuedRepos: [] },
+    },
+    nowMs
+  );
+}
+
+export function createTaskState(parsed, { inputUrl = "", mode = "", selectedListSlug = "", nowMs = Date.now() } = {}) {
+  const targetKey = buildTargetKey(parsed);
+  const canonicalUrl = buildCanonicalStarsUrl(parsed);
+  const initialItems = makeInitialSourceItems(parsed);
+  const task = {
+    version: 1,
+    taskId: `task_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    targetKey,
+    canonicalUrl,
+    inputUrl: inputUrl || canonicalUrl,
+    parsed: { username: parsed.username, listSlug: parsed.listSlug || null },
+    createdAt: nowMs,
+    updatedAt: nowMs,
+    fetchedAt: nowMs,
+    lastVisitedAt: nowMs,
+    status: "queued",
+    paused: false,
+    mode: parsed.listSlug ? "lists" : mode === "lists" ? "lists" : "overview",
+    selectedListSlug: parsed.listSlug || selectedListSlug || "",
+    sourceLabel: "",
+    partialNotice: "",
+    data: null,
+    sourceQueue: {
+      status: "queued",
+      items: initialItems,
+      completedCount: 0,
+      totalPlanned: initialItems.length,
+      nextRetryAt: 0,
+      lastError: "",
+      avgStepMs: DEFAULT_SOURCE_STEP_MS,
+      expectedRepoHint: 0,
+    },
+    repoQueue: {
+      status: "idle",
+      pendingRepos: [],
+      enqueuedRepos: [],
+      fetchedCount: 0,
+      failedCount: 0,
+      nextRetryAt: 0,
+      lastError: "",
+      avgItemMs: readPersistedRateLimit(nowMs)?.avgItemMs || DEFAULT_ITEM_MS,
+      currentRepo: "",
+    },
+    eta: null,
+  };
+  recomputeTaskEta(task, nowMs);
+  return task;
+}
+
+export function createTaskStateFromData(
+  data,
+  {
+    targetKey = "",
+    canonicalUrl = "",
+    sourceLabel = "Imported JSON",
+    partialNotice = "",
+    paused = true,
+    mode = "overview",
+    selectedListSlug = "",
+    nowMs = Date.now(),
+  } = {}
+) {
+  const login = data?.user?.login || "unknown";
+  const computedKey = targetKey || `import:${login.toLowerCase()}`;
+  const cleanData = cloneJsonData(data);
+  hydrateRecentStarsFromCache(cleanData, nowMs);
+  const task = normalizeTaskState(
+    {
+      targetKey: computedKey,
+      canonicalUrl: canonicalUrl || data?.user?.starsUrl || `https://github.com/${login}?tab=stars`,
+      inputUrl: canonicalUrl || data?.user?.starsUrl || `https://github.com/${login}?tab=stars`,
+      parsed: { username: login, listSlug: null },
+      createdAt: nowMs,
+      updatedAt: nowMs,
+      fetchedAt: nowMs,
+      lastVisitedAt: nowMs,
+      paused,
+      mode,
+      selectedListSlug,
+      sourceLabel,
+      partialNotice,
+      data: cleanData,
+      sourceQueue: { status: "done", items: [], completedCount: 1, totalPlanned: 1 },
+      repoQueue: { status: "idle", pendingRepos: [], enqueuedRepos: [] },
+    },
+    nowMs
+  );
+  if (task) {
+    task.status = task.repoQueue.pendingRepos.length > 0 ? (paused ? "paused" : "queued") : "completed";
+    recomputeTaskEta(task, nowMs);
+  }
+  return task;
+}
+
+export function readTaskStateMap(nowMs = Date.now()) {
   const clean = {};
-  for (const [key, entry] of Object.entries(parsed)) {
-    if (
-      entry &&
-      entry.data?.user?.login &&
-      Array.isArray(entry.data?.lists) &&
-      typeof entry.fetchedAt === "number" &&
-      nowMs - entry.fetchedAt < URL_CACHE_TTL_MS
-    ) {
-      clean[key] = entry;
+  const taskParsed = readStorageObject(TASK_STATE_CACHE_KEY);
+  if (taskParsed) {
+    for (const [key, entry] of Object.entries(taskParsed)) {
+      const refTime = Number(entry?.updatedAt || entry?.fetchedAt || 0);
+      if (!refTime || nowMs - refTime >= URL_CACHE_TTL_MS) continue;
+      const normalized = normalizeTaskState(entry, nowMs);
+      if (normalized) clean[key] = normalized;
+    }
+  }
+
+  // Transparently migrate active entries from legacy URL_CACHE_KEY.
+  const legacyParsed = readStorageObject(URL_CACHE_KEY);
+  if (legacyParsed) {
+    for (const [key, entry] of Object.entries(legacyParsed)) {
+      if (clean[key]) continue;
+      if (!entry || typeof entry.fetchedAt !== "number" || nowMs - entry.fetchedAt >= URL_CACHE_TTL_MS) continue;
+      const migrated = normalizeLegacyUrlCacheEntry(key, entry, nowMs);
+      if (migrated) clean[key] = migrated;
     }
   }
   return clean;
 }
 
-export function listUrlCacheEntries(nowMs = Date.now()) {
-  return Object.values(readUrlCacheMap(nowMs)).sort(
-    (a, b) => (b.lastVisitedAt || b.fetchedAt || 0) - (a.lastVisitedAt || a.fetchedAt || 0)
+export function listTaskStates(nowMs = Date.now()) {
+  return Object.values(readTaskStateMap(nowMs)).sort(
+    (a, b) => (b.lastVisitedAt || b.updatedAt || b.fetchedAt || 0) - (a.lastVisitedAt || a.updatedAt || a.fetchedAt || 0)
   );
 }
 
-export function readUrlCacheEntry(targetKey, { username = "", listSlug = "", nowMs = Date.now() } = {}) {
-  const map = readUrlCacheMap(nowMs);
+export function readTaskState(targetKey, { username = "", listSlug = "", nowMs = Date.now() } = {}) {
+  const map = readTaskStateMap(nowMs);
   if (map[targetKey]) {
     return cloneJsonData(map[targetKey]);
   }
   if (listSlug && username) {
-    const userEntry = map[`user:${username.toLowerCase()}`];
-    const matched = userEntry?.data?.lists?.find(
+    const userTask = map[`user:${username.toLowerCase()}`];
+    const matched = userTask?.data?.lists?.find(
       (l) => !l.isFallbackStarred && (l.repos || []).length > 0 && l.slug?.toLowerCase() === listSlug.toLowerCase()
     );
     if (matched) {
-      const login = userEntry.data.user.login || username;
+      const login = userTask.data.user.login || username;
       const canonicalUrl = buildCanonicalStarsUrl({ username: login, listSlug: matched.slug });
-      return {
-        targetKey,
-        canonicalUrl,
-        inputUrl: canonicalUrl,
-        fetchedAt: userEntry.fetchedAt,
-        lastVisitedAt: nowMs,
-        sourceLabel: userEntry.sourceLabel,
-        partialNotice: "",
-        data: { user: cloneJsonData(userEntry.data.user), lists: [cloneJsonData(matched)] },
-        queuePaused: false,
-        mode: "lists",
-        selectedListSlug: matched.slug,
-        derivedFromUserCache: true,
-      };
+      const derived = normalizeTaskState(
+        {
+          targetKey,
+          canonicalUrl,
+          inputUrl: canonicalUrl,
+          parsed: { username: login, listSlug: matched.slug },
+          createdAt: userTask.createdAt,
+          updatedAt: userTask.updatedAt,
+          fetchedAt: userTask.fetchedAt,
+          lastVisitedAt: nowMs,
+          paused: false,
+          mode: "lists",
+          selectedListSlug: matched.slug,
+          sourceLabel: userTask.sourceLabel || "Local Cache",
+          partialNotice: "",
+          data: { user: cloneJsonData(userTask.data.user), lists: [cloneJsonData(matched)] },
+          sourceQueue: { status: "done", items: [], completedCount: 1, totalPlanned: 1 },
+          repoQueue: { status: "idle", pendingRepos: [], enqueuedRepos: [] },
+        },
+        nowMs
+      );
+      if (derived) derived.derivedFromUserCache = true;
+      return derived;
     }
   }
   return null;
@@ -1285,25 +1422,16 @@ function stripEntryAvatar(entry) {
   return copy;
 }
 
-export function writeUrlCacheEntry(entry, nowMs = Date.now()) {
-  if (typeof localStorage === "undefined" || !entry?.targetKey || !entry?.data?.user?.login) return;
-  const map = readUrlCacheMap(nowMs);
-  map[entry.targetKey] = {
-    targetKey: entry.targetKey,
-    canonicalUrl: entry.canonicalUrl || "",
-    inputUrl: entry.inputUrl || entry.canonicalUrl || "",
-    fetchedAt: typeof entry.fetchedAt === "number" ? entry.fetchedAt : nowMs,
-    lastVisitedAt: nowMs,
-    sourceLabel: entry.sourceLabel || "",
-    partialNotice: entry.partialNotice || "",
-    data: cloneJsonData(entry.data),
-    queuePaused: Boolean(entry.queuePaused),
-    mode: entry.mode || "overview",
-    selectedListSlug: entry.selectedListSlug || "",
-  };
+export function writeTaskState(taskState, nowMs = Date.now()) {
+  if (typeof localStorage === "undefined" || !taskState?.targetKey) return;
+  const map = readTaskStateMap(nowMs);
+  const copy = cloneJsonData(taskState);
+  copy.updatedAt = nowMs;
+  copy.lastVisitedAt = taskState.lastVisitedAt || nowMs;
+  map[copy.targetKey] = copy;
 
   let ordered = Object.entries(map).sort(
-    (a, b) => (b[1].lastVisitedAt || b[1].fetchedAt || 0) - (a[1].lastVisitedAt || a[1].fetchedAt || 0)
+    (a, b) => (b[1].lastVisitedAt || b[1].updatedAt || b[1].fetchedAt || 0) - (a[1].lastVisitedAt || a[1].updatedAt || a[1].fetchedAt || 0)
   );
   if (ordered.length > URL_CACHE_MAX_ENTRIES) {
     ordered.length = URL_CACHE_MAX_ENTRIES;
@@ -1311,7 +1439,7 @@ export function writeUrlCacheEntry(entry, nowMs = Date.now()) {
 
   const tryPersist = (pairs) => {
     try {
-      localStorage.setItem(URL_CACHE_KEY, JSON.stringify(Object.fromEntries(pairs)));
+      localStorage.setItem(TASK_STATE_CACHE_KEY, JSON.stringify(Object.fromEntries(pairs)));
       return true;
     } catch {
       return false;
@@ -1320,12 +1448,16 @@ export function writeUrlCacheEntry(entry, nowMs = Date.now()) {
 
   if (tryPersist(ordered)) return;
 
-  // Strip avatars on older entries first, then trim oldest entries on storage quota limits.
-  let trimmed = ordered.map(([k, v], i) => [k, i === 0 ? v : stripEntryAvatar(v)]);
+  let trimmed = ordered.map(([k, v]) => [k, k === copy.targetKey ? v : stripEntryAvatar(v)]);
   if (tryPersist(trimmed)) return;
 
   while (trimmed.length > 1) {
-    trimmed.pop();
+    const dropIdx = trimmed.findIndex(([k]) => k !== copy.targetKey);
+    if (dropIdx >= 0) {
+      trimmed.splice(dropIdx, 1);
+    } else {
+      trimmed.pop();
+    }
     if (tryPersist(trimmed)) return;
   }
 
@@ -1334,17 +1466,68 @@ export function writeUrlCacheEntry(entry, nowMs = Date.now()) {
   }
 }
 
-export function patchUrlCacheEntry(targetKey, patch, nowMs = Date.now()) {
-  if (typeof localStorage === "undefined" || !targetKey || !patch) return;
-  const map = readUrlCacheMap(nowMs);
-  const existing = map[targetKey];
-  if (!existing) return;
-  writeUrlCacheEntry({ ...existing, ...patch, targetKey, lastVisitedAt: patch.lastVisitedAt ?? existing.lastVisitedAt }, nowMs);
+export function patchTaskState(targetKey, patch, nowMs = Date.now()) {
+  if (typeof localStorage === "undefined" || !targetKey || !patch) return null;
+  const existing = readTaskState(targetKey, { nowMs });
+  if (!existing) return null;
+  const merged = {
+    ...existing,
+    ...patch,
+    targetKey,
+    lastVisitedAt: patch.lastVisitedAt ?? existing.lastVisitedAt,
+  };
+  writeTaskState(merged, nowMs);
+  return merged;
+}
+
+export function removeTaskState(targetKey, nowMs = Date.now()) {
+  if (typeof localStorage === "undefined" || !targetKey) return;
+  const map = readTaskStateMap(nowMs);
+  if (map[targetKey]) {
+    delete map[targetKey];
+    try {
+      localStorage.setItem(TASK_STATE_CACHE_KEY, JSON.stringify(map));
+    } catch {
+      // Ignore storage quota restrictions.
+    }
+  }
+}
+
+export function exportTaskStateFile(taskState) {
+  return {
+    format: "github-stars-share-task-state",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    taskState: cloneJsonData(taskState),
+  };
+}
+
+export function parseImportedPayload(rawObj, nowMs = Date.now()) {
+  if (!rawObj || typeof rawObj !== "object") {
+    throw new Error("Invalid JSON file.");
+  }
+  if (rawObj.format === "github-stars-share-task-state" && rawObj.taskState) {
+    const restored = normalizeTaskState(rawObj.taskState, nowMs);
+    if (!restored) {
+      throw new Error("Invalid task state file payload.");
+    }
+    return { kind: "taskState", taskState: restored };
+  }
+  if (rawObj.user?.login && Array.isArray(rawObj.lists)) {
+    return { kind: "data", data: rawObj };
+  }
+  throw new Error("Invalid JSON schema (expected { user, lists } or task state file).");
 }
 
 export function clearAllLocalCaches() {
   if (typeof localStorage === "undefined") return;
-  for (const key of [URL_CACHE_KEY, TREND_CACHE_KEY, TREND_UNAVAILABLE_CACHE_KEY, RATE_LIMIT_CACHE_KEY]) {
+  for (const key of [
+    TASK_STATE_CACHE_KEY,
+    URL_CACHE_KEY,
+    TREND_CACHE_KEY,
+    TREND_UNAVAILABLE_CACHE_KEY,
+    RATE_LIMIT_CACHE_KEY,
+  ]) {
     try {
       localStorage.removeItem(key);
     } catch {
@@ -1594,246 +1777,766 @@ async function fetchRepoStarHistory(fullName, token, signal) {
   return { metrics: null, rateLimited: false, networkError: false, httpStatus: 0, limit: null, remaining: null, reset: null };
 }
 
-export async function runRecentStarsQueue(
-  data,
-  { token = "", signal, onProgress, onRepoApplied } = {}
-) {
-  const totalUnique = countUniqueRepos(data);
-  hydrateRecentStarsFromCache(data);
-  const readyBeforeQueue = countReadyTrendRepos(data);
-  const unavailableSet = getCachedUnavailableRepoSet(data);
-  const preUnavailableCount = unavailableSet.size;
-  const queue = getPendingTrendRepoNames(data, { excludeNames: unavailableSet });
-  const totalToFetch = queue.length;
+function ensureTaskUser(taskState, partialUser = {}) {
+  const login = partialUser.login || taskState.data?.user?.login || taskState.parsed?.username || "";
+  const prev = taskState.data?.user || {};
+  const merged = {
+    login: prev.login && prev.login.toLowerCase() === login.toLowerCase() ? prev.login : login,
+    name: partialUser.name || prev.name || "",
+    bio: partialUser.bio || prev.bio || "",
+    avatarUrl: partialUser.avatarUrl || prev.avatarUrl || "",
+    avatarDataUri: prev.avatarDataUri || partialUser.avatarDataUri || "",
+    url: prev.url || partialUser.url || `https://github.com/${login}`,
+    starsUrl: prev.starsUrl || partialUser.starsUrl || `https://github.com/${login}?tab=stars`,
+    followers: Math.max(Number(prev.followers || 0), Number(partialUser.followers || 0)),
+    totalStarred: Math.max(Number(prev.totalStarred || 0), Number(partialUser.totalStarred || 0)),
+  };
+  if (!taskState.data) {
+    taskState.data = { user: merged, lists: [] };
+  } else {
+    taskState.data.user = merged;
+  }
+  return merged;
+}
 
-  const persistedRate = readPersistedRateLimit();
-  let quotaLimit = persistedRate?.limit || (token ? 5000 : 60);
-  let quotaRemaining = persistedRate?.remaining ?? null;
-  let resetSec = persistedRate?.reset ?? null;
-  let avgItemMs = persistedRate?.avgItemMs || DEFAULT_ITEM_MS;
+function mergeListPageIntoTaskData(taskState, pageParsed, item, proxyLabel) {
+  ensureTaskUser(taskState, {
+    login: item.username,
+    avatarUrl: pageParsed.avatarUrl || "",
+  });
 
-  let fetchedCount = 0;
-  let failedCount = 0;
-  let consecutiveNetErrors = 0;
-  let pendingMinWaitSec = 0;
-  let nextIdx = 0;
-  let lastRateCheckMs = 0;
+  const slug = item.listSlug;
+  const baseUrl = `https://github.com/stars/${taskState.data.user.login}/lists/${slug}`;
+  if (!Array.isArray(taskState.data.lists)) taskState.data.lists = [];
 
-  const concurrency = token ? DEFAULT_TOKEN_CONCURRENCY : 1;
+  if (pageParsed.repos.length > 0) {
+    taskState.data.lists = taskState.data.lists.filter((l) => !l.isFallbackStarred);
+  }
 
-  const emitProgress = (phase, currentRepo = "") => {
-    const pendingCount = Math.max(0, totalToFetch - nextIdx);
-    const etaMs = estimateTrendQueueEtaMs({
-      pendingCount,
+  let targetList = taskState.data.lists.find(
+    (l) => !l.isFallbackStarred && String(l.slug || "").toLowerCase() === slug.toLowerCase()
+  );
+  if (!targetList) {
+    targetList = {
+      id: item.summary?.id || `html-${taskState.data.user.login}-${slug}`,
+      name: item.summary?.name || pageParsed.name || slug,
+      slug,
+      description: item.summary?.description || pageParsed.description || "",
+      isPrivate: false,
+      updatedAt: "",
+      url: baseUrl,
+      repoCount: 0,
+      totalStars: 0,
+      repos: [],
+    };
+    taskState.data.lists.push(targetList);
+  } else {
+    if (!targetList.name || targetList.name === slug) {
+      targetList.name = item.summary?.name || pageParsed.name || targetList.name;
+    }
+    if (!targetList.description) {
+      targetList.description = item.summary?.description || pageParsed.description || "";
+    }
+  }
+
+  const seen = new Set(targetList.repos.map((r) => r.nameWithOwner));
+  for (const repo of pageParsed.repos) {
+    if (!seen.has(repo.nameWithOwner)) {
+      seen.add(repo.nameWithOwner);
+      targetList.repos.push(repo);
+    }
+  }
+  targetList.repoCount = targetList.repos.length;
+  targetList.totalStars = targetList.repos.reduce((sum, r) => sum + Number(r.stargazerCount || 0), 0);
+
+  taskState.sourceLabel = `Public HTML (${proxyLabel || "CORS Proxy"})`;
+}
+
+function mergeFallbackStarredIntoTaskData(taskState, user, starredRepos, sourceLabel, partialNotice = "") {
+  ensureTaskUser(taskState, user);
+  const hasRealStarList = (taskState.data.lists || []).some((l) => !l.isFallbackStarred && (l.repos || []).length > 0);
+  if (hasRealStarList || !starredRepos.length) {
+    if (partialNotice && !taskState.partialNotice) taskState.partialNotice = partialNotice;
+    return false;
+  }
+
+  const login = taskState.data.user.login;
+  const fallbackList = {
+    id: `fallback-starred-${login}`,
+    name: "Starred Repositories",
+    slug: "starred-repositories",
+    description: `@${login} 近期公开 Star 仓库精选（基于公开 Stars 自动聚合）`,
+    isPrivate: false,
+    isFallbackStarred: true,
+    updatedAt: "",
+    url: taskState.data.user.starsUrl,
+    repoCount: starredRepos.length,
+    totalStars: starredRepos.reduce((sum, r) => sum + Number(r.stargazerCount || 0), 0),
+    repos: starredRepos,
+  };
+  taskState.data.lists = [fallbackList];
+  if (sourceLabel) taskState.sourceLabel = sourceLabel;
+  if (partialNotice !== undefined) taskState.partialNotice = partialNotice;
+  return true;
+}
+
+export function enqueueDataReposToTask(taskState, nowMs = Date.now()) {
+  if (!taskState?.repoQueue) return { addedCount: 0, totalUnique: 0, readyCount: 0, pendingCount: 0, unavailableCount: 0 };
+  if (!taskState.data?.lists) {
+    taskState.repoQueue.pendingRepos = [];
+    return { addedCount: 0, totalUnique: 0, readyCount: 0, pendingCount: 0, unavailableCount: 0 };
+  }
+
+  hydrateRecentStarsFromCache(taskState.data, nowMs);
+  const totalUnique = countUniqueRepos(taskState.data);
+  const readyCount = countReadyTrendRepos(taskState.data);
+  const unavailableSet = getCachedUnavailableRepoSet(taskState.data, nowMs);
+  const orderedPending = getPendingTrendRepoNames(taskState.data, { excludeNames: unavailableSet });
+  const orderedPendingSet = new Set(orderedPending);
+
+  const prevPending = Array.isArray(taskState.repoQueue.pendingRepos) ? taskState.repoQueue.pendingRepos : [];
+  const nextPending = prevPending.filter((name) => orderedPendingSet.has(name));
+  const nextPendingSet = new Set(nextPending);
+  let addedCount = 0;
+  for (const name of orderedPending) {
+    if (!nextPendingSet.has(name)) {
+      nextPending.push(name);
+      nextPendingSet.add(name);
+      addedCount += 1;
+    }
+  }
+  taskState.repoQueue.pendingRepos = nextPending;
+
+  const enqueuedSet = new Set(Array.isArray(taskState.repoQueue.enqueuedRepos) ? taskState.repoQueue.enqueuedRepos : []);
+  for (const lst of taskState.data.lists || []) {
+    for (const r of lst.repos || []) {
+      if (r?.nameWithOwner) enqueuedSet.add(r.nameWithOwner);
+    }
+  }
+  taskState.repoQueue.enqueuedRepos = Array.from(enqueuedSet);
+
+  const sourceDone = taskState.sourceQueue?.status === "done" || taskState.sourceQueue?.status === "not_found";
+  if (nextPending.length === 0) {
+    taskState.repoQueue.status = sourceDone ? "done" : totalUnique > 0 ? "waiting_source" : "idle";
+  } else if (
+    taskState.repoQueue.status === "idle" ||
+    taskState.repoQueue.status === "done" ||
+    taskState.repoQueue.status === "waiting_source"
+  ) {
+    taskState.repoQueue.status = "queued";
+  }
+
+  return {
+    addedCount,
+    totalUnique,
+    readyCount,
+    pendingCount: nextPending.length,
+    unavailableCount: unavailableSet.size,
+  };
+}
+
+export function recomputeTaskEta(taskState, nowMs = Date.now()) {
+  if (!taskState) return null;
+  const sq = taskState.sourceQueue || {};
+  const rq = taskState.repoQueue || {};
+  const persistedRate = readPersistedRateLimit(nowMs);
+  const quotaLimit = persistedRate?.limit || 60;
+  const quotaRemaining = persistedRate?.remaining ?? null;
+  const resetSec = persistedRate?.reset ?? null;
+  const avgItemMs = rq.avgItemMs || persistedRate?.avgItemMs || DEFAULT_ITEM_MS;
+  const avgStepMs = sq.avgStepMs || DEFAULT_SOURCE_STEP_MS;
+
+  let sourceRemainingMs = 0;
+  let confidence = "refined";
+  const sqItems = Array.isArray(sq.items) ? sq.items : [];
+  if (sq.status !== "done" && sq.status !== "not_found" && sqItems.length > 0) {
+    if (sqItems.some((it) => it.kind === "user_tab") && !taskState.parsed?.listSlug && sq.completedCount === 0) {
+      confidence = "initial";
+    }
+    const readyAtList = sqItems.map((it) => Math.max(0, Number(it.nextRetryAt || 0) - nowMs));
+    const minWaitMs = readyAtList.length ? Math.min(...readyAtList) : 0;
+    let restWaitMs = 0;
+    if (
+      sqItems.some((it) => it.kind === "rest_starred") &&
+      quotaRemaining === 0 &&
+      typeof resetSec === "number" &&
+      resetSec * 1000 > nowMs
+    ) {
+      restWaitMs = resetSec * 1000 + 2000 - nowMs;
+    }
+    sourceRemainingMs = Math.max(minWaitMs, restWaitMs) + sqItems.length * avgStepMs;
+  }
+
+  const totalUnique = taskState.data ? countUniqueRepos(taskState.data) : 0;
+  const readyCount = taskState.data ? countReadyTrendRepos(taskState.data) : 0;
+  const unavailableCount = taskState.data ? getCachedUnavailableRepoSet(taskState.data, nowMs).size : 0;
+  const knownPending = Array.isArray(rq.pendingRepos) ? rq.pendingRepos.length : 0;
+  const unexpandedHint =
+    sq.status !== "done" && sq.status !== "not_found" && sq.expectedRepoHint > 0
+      ? Math.max(0, Math.round(sq.expectedRepoHint * 0.85) - Math.max(totalUnique, readyCount + knownPending + unavailableCount))
+      : 0;
+  const estimatedPendingRepos = knownPending + unexpandedHint;
+
+  let repoRemainingMs = 0;
+  if (estimatedPendingRepos > 0) {
+    const absRepoEta = estimateTrendQueueEtaMs({
+      pendingCount: estimatedPendingRepos,
       quotaRemaining,
       quotaLimit,
       resetSec,
       avgItemMs,
-      concurrency,
+      concurrency: 1,
+      nowMs,
     });
-    onProgress?.({
-      phase,
-      totalUnique,
-      readyCount: readyBeforeQueue + fetchedCount,
-      cachedHits: readyBeforeQueue,
-      totalToFetch,
-      fetchedCount,
-      unavailableCount: preUnavailableCount + failedCount,
-      failedCount,
-      pendingCount,
-      currentRepo,
-      quotaRemaining,
-      quotaLimit,
-      resetSec,
-      etaMs,
-    });
+    repoRemainingMs = Math.max(0, absRepoEta - nowMs);
+    if (rq.nextRetryAt > nowMs) {
+      repoRemainingMs = Math.max(repoRemainingMs, rq.nextRetryAt - nowMs);
+    }
+  }
+
+  const totalRemainingMs =
+    sourceRemainingMs > 0 && estimatedPendingRepos === 0
+      ? sourceRemainingMs
+      : Math.max(sourceRemainingMs, repoRemainingMs);
+
+  const eta = {
+    sourceRemainingMs,
+    repoRemainingMs,
+    totalRemainingMs,
+    estimatedCompletionAt: nowMs + totalRemainingMs,
+    estimatedPendingRepos,
+    quotaRemaining,
+    quotaLimit,
+    resetSec,
+    confidence,
+  };
+  taskState.eta = eta;
+  return eta;
+}
+
+export function stopSourceProbingKeepCurrentData(taskState, nowMs = Date.now()) {
+  if (!taskState?.sourceQueue) return taskState;
+  taskState.sourceQueue.items = [];
+  taskState.sourceQueue.status = "done";
+  taskState.sourceQueue.nextRetryAt = 0;
+  taskState.partialNotice = "";
+  enqueueDataReposToTask(taskState, nowMs);
+  taskState.status = taskState.repoQueue.pendingRepos.length > 0 ? (taskState.paused ? "paused" : "running") : "completed";
+  recomputeTaskEta(taskState, nowMs);
+  writeTaskState(taskState, nowMs);
+  return taskState;
+}
+
+export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
+  if (!taskState) return null;
+  if (taskState.paused) {
+    recomputeTaskEta(taskState);
+    writeTaskState(taskState);
+    onUpdate?.(taskState, { dataChanged: false });
+    return taskState;
+  }
+
+  const persistedRate = readPersistedRateLimit();
+  let quotaLimit = persistedRate?.limit || 60;
+  let quotaRemaining = persistedRate?.remaining ?? null;
+  let resetSec = persistedRate?.reset ?? null;
+  let avgItemMs = taskState.repoQueue.avgItemMs || persistedRate?.avgItemMs || DEFAULT_ITEM_MS;
+  let lastRateCheckMs = 0;
+  let wakeRepoResolve = null;
+
+  const wakeRepoLoop = () => {
+    if (wakeRepoResolve) {
+      const fn = wakeRepoResolve;
+      wakeRepoResolve = null;
+      fn();
+    }
   };
 
-  if (!totalToFetch) {
-    emitProgress("done");
-    return {
-      phase: "done",
-      totalUnique,
-      readyCount: readyBeforeQueue,
-      cachedHits: readyBeforeQueue,
-      fetchedCount: 0,
-      unavailableCount: preUnavailableCount,
-      failedCount: 0,
-      pendingCount: 0,
-    };
-  }
+  const waitRepoSignal = () =>
+    new Promise((resolve) => {
+      if (signal?.aborted) {
+        resolve();
+        return;
+      }
+      const onAbort = () => {
+        wakeRepoResolve = null;
+        resolve();
+      };
+      wakeRepoResolve = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
 
-  const initialPhase =
-    quotaRemaining === 0 && typeof resetSec === "number" && resetSec * 1000 > Date.now()
-      ? "waiting_reset"
-      : "preparing";
-  emitProgress(initialPhase, queue[0] || "");
+  const syncOverallStatus = () => {
+    const sqDone = taskState.sourceQueue.status === "done" || taskState.sourceQueue.status === "not_found";
+    const rqDone = taskState.repoQueue.pendingRepos.length === 0 && sqDone;
+    if (taskState.sourceQueue.status === "not_found") {
+      taskState.status = "not_found";
+    } else if (taskState.paused) {
+      taskState.status = "paused";
+    } else if (sqDone && rqDone) {
+      taskState.status = "completed";
+      taskState.repoQueue.status = "done";
+      taskState.repoQueue.currentRepo = "";
+    } else if (
+      (taskState.sourceQueue.status === "waiting_retry" || taskState.sourceQueue.status === "waiting_reset") &&
+      (taskState.repoQueue.status === "idle" ||
+        taskState.repoQueue.status === "waiting_source" ||
+        taskState.repoQueue.status === "waiting_reset" ||
+        taskState.repoQueue.status === "waiting_retry")
+    ) {
+      taskState.status = "waiting";
+    } else if (
+      taskState.sourceQueue.status === "done" &&
+      (taskState.repoQueue.status === "waiting_reset" || taskState.repoQueue.status === "waiting_retry")
+    ) {
+      taskState.status = "waiting";
+    } else {
+      taskState.status = "running";
+    }
+  };
 
-  const rateInfo = await fetchCoreRateLimit(token, signal);
-  lastRateCheckMs = Date.now();
-  if (signal?.aborted) {
-    return {
-      phase: "aborted",
-      totalUnique,
-      readyCount: readyBeforeQueue,
-      cachedHits: readyBeforeQueue,
-      fetchedCount: 0,
-      unavailableCount: preUnavailableCount,
-      failedCount: 0,
-      pendingCount: totalToFetch,
-    };
-  }
-  if (rateInfo) {
-    quotaLimit = rateInfo.limit || quotaLimit;
-    quotaRemaining = rateInfo.remaining;
-    resetSec = rateInfo.reset || resetSec;
-  }
+  const persistAndEmit = (opts = {}) => {
+    enqueueDataReposToTask(taskState);
+    syncOverallStatus();
+    recomputeTaskEta(taskState);
+    writeTaskState(taskState);
+    onUpdate?.(taskState, opts);
+  };
 
-  async function waitForQuotaReset() {
-    while (!signal?.aborted) {
-      if (pendingMinWaitSec <= 0 && Date.now() - lastRateCheckMs >= 3000) {
-        const fresh = await fetchCoreRateLimit(token, signal);
+  enqueueDataReposToTask(taskState);
+  persistAndEmit({ dataChanged: Boolean(taskState.data) });
+
+  const runSourceLoop = async () => {
+    const sq = taskState.sourceQueue;
+    while (!signal?.aborted && sq.items.length > 0) {
+      const nowMs = Date.now();
+      let readyIdx = sq.items.findIndex((it) => Number(it.nextRetryAt || 0) <= nowMs);
+      if (readyIdx < 0) {
+        const soonestItem = [...sq.items].sort((a, b) => Number(a.nextRetryAt || 0) - Number(b.nextRetryAt || 0))[0];
+        const waitTargetMs = Number(soonestItem?.nextRetryAt || nowMs + 5000);
+        sq.nextRetryAt = waitTargetMs;
+        sq.status = soonestItem?.waitingRateReset ? "waiting_reset" : "waiting_retry";
+        sq.lastError = soonestItem?.lastError || sq.lastError;
+        persistAndEmit({ dataChanged: false });
+        await sleepAbortable(Math.max(500, waitTargetMs - Date.now()), signal);
+        if (signal?.aborted) break;
+        continue;
+      }
+
+      const item = sq.items.splice(readyIdx, 1)[0];
+      sq.status = "running";
+      sq.nextRetryAt = 0;
+      persistAndEmit({ dataChanged: false });
+
+      const stepT0 = Date.now();
+      try {
+        if (item.kind === "user_tab") {
+          const { parsed: tabParsed, proxyLabel } = await fetchUserStarsTabOnce(item.username, "", signal);
+          if (signal?.aborted) {
+            sq.items.unshift(item);
+            break;
+          }
+          ensureTaskUser(taskState, tabParsed.user);
+          taskState.sourceLabel = `Public HTML (${proxyLabel})`;
+          if (tabParsed.user.avatarUrl && !tabParsed.user.avatarDataUri) {
+            void fetchAvatarAsDataUri(tabParsed.user.avatarUrl, signal).then((uri) => {
+              if (uri && taskState.data?.user && !signal?.aborted) {
+                taskState.data.user.avatarDataUri = uri;
+                writeTaskState(taskState);
+              }
+            });
+          }
+
+          if (tabParsed.listSummaries.length > 0) {
+            // Drop temporary REST fallback items if the proxy returned real Star Lists.
+            sq.items = sq.items.filter((x) => !x.isFallbackProbe);
+            const expectedHint = tabParsed.listSummaries.reduce((sum, s) => sum + Number(s.expectedCount || 0), 0);
+            sq.expectedRepoHint = Math.max(sq.expectedRepoHint || 0, expectedHint);
+            const listItems = tabParsed.listSummaries.map((summary) => ({
+              id: `list:${summary.slug}:p1`,
+              kind: "list_page",
+              username: tabParsed.user.login,
+              listSlug: summary.slug,
+              page: 1,
+              pageUrl: `https://github.com/stars/${tabParsed.user.login}/lists/${summary.slug}`,
+              summary,
+              optional: false,
+              attempts: 0,
+              nextRetryAt: 0,
+              lastError: "",
+            }));
+            sq.items.push(...listItems);
+            sq.totalPlanned += listItems.length;
+            taskState.partialNotice = "";
+          } else {
+            if (tabParsed.starredRepos.length > 0) {
+              mergeFallbackStarredIntoTaskData(
+                taskState,
+                tabParsed.user,
+                tabParsed.starredRepos,
+                `Public HTML (${proxyLabel})`,
+                "已从公开 Stars 页解析近期加星仓库，正在排队补全。"
+              );
+            }
+            const hasRestStarred = sq.items.some((x) => x.kind === "rest_starred");
+            if (!hasRestStarred) {
+              sq.items.push({
+                id: `rest_starred:${tabParsed.user.login}`,
+                kind: "rest_starred",
+                username: tabParsed.user.login,
+                optional: tabParsed.starredRepos.length > 0,
+                isFallbackProbe: false,
+                attempts: 0,
+                nextRetryAt: 0,
+                lastError: "",
+              });
+              sq.totalPlanned += 1;
+            }
+          }
+          sq.completedCount += 1;
+          sq.lastError = "";
+          sq.avgStepMs = sq.avgStepMs * 0.65 + Math.max(120, Date.now() - stepT0) * 0.35;
+          persistAndEmit({ dataChanged: true });
+          wakeRepoLoop();
+        } else if (item.kind === "list_page") {
+          const { parsed: pageParsed, proxyLabel } = await fetchListPageOnce(
+            item.username,
+            item.listSlug,
+            item.pageUrl,
+            "",
+            signal
+          );
+          if (signal?.aborted) {
+            sq.items.unshift(item);
+            break;
+          }
+          mergeListPageIntoTaskData(taskState, pageParsed, item, proxyLabel);
+          if (taskState.data?.user?.avatarUrl && !taskState.data.user.avatarDataUri) {
+            void fetchAvatarAsDataUri(taskState.data.user.avatarUrl, signal).then((uri) => {
+              if (uri && taskState.data?.user && !signal?.aborted) {
+                taskState.data.user.avatarDataUri = uri;
+                writeTaskState(taskState);
+              }
+            });
+          }
+
+          if (pageParsed.nextUrl && item.page < 5) {
+            sq.items.unshift({
+              id: `list:${item.listSlug}:p${item.page + 1}`,
+              kind: "list_page",
+              username: item.username,
+              listSlug: item.listSlug,
+              page: item.page + 1,
+              pageUrl: pageParsed.nextUrl,
+              summary: item.summary,
+              optional: false,
+              attempts: 0,
+              nextRetryAt: 0,
+              lastError: "",
+            });
+            sq.totalPlanned += 1;
+          }
+          sq.completedCount += 1;
+          sq.lastError = "";
+          sq.avgStepMs = sq.avgStepMs * 0.65 + Math.max(120, Date.now() - stepT0) * 0.35;
+          persistAndEmit({ dataChanged: true });
+          wakeRepoLoop();
+        } else if (item.kind === "rest_profile") {
+          const profRes = await fetchRestUserProfile(item.username, signal);
+          if (signal?.aborted) {
+            sq.items.unshift(item);
+            break;
+          }
+          if (profRes.ok) {
+            ensureTaskUser(taskState, profRes.user);
+            if (profRes.user.avatarUrl && !taskState.data.user.avatarDataUri) {
+              void fetchAvatarAsDataUri(profRes.user.avatarUrl, signal).then((uri) => {
+                if (uri && taskState.data?.user && !signal?.aborted) {
+                  taskState.data.user.avatarDataUri = uri;
+                  writeTaskState(taskState);
+                }
+              });
+            }
+          } else if (profRes.notFound && !(taskState.data?.lists || []).length) {
+            sq.status = "not_found";
+            sq.items = [];
+            sq.lastError = `GitHub user not found: @${item.username}`;
+            persistAndEmit({ dataChanged: false });
+            wakeRepoLoop();
+            return;
+          }
+          // Single-list enrichment is optional; skip gracefully on REST limit/error so card stays ready.
+          sq.completedCount += 1;
+          persistAndEmit({ dataChanged: Boolean(profRes.ok) });
+        } else if (item.kind === "rest_starred") {
+          const restRes = await fetchRestStarredRepos(item.username, signal, taskState.data?.user || null);
+          if (signal?.aborted) {
+            sq.items.unshift(item);
+            break;
+          }
+          if (restRes.rate) {
+            if (restRes.rate.limit) quotaLimit = restRes.rate.limit;
+            if (restRes.rate.remaining !== null) quotaRemaining = restRes.rate.remaining;
+            if (restRes.rate.reset) resetSec = restRes.rate.reset;
+          }
+          if (restRes.ok) {
+            if (restRes.starredRepos.length > 0) {
+              const notice = item.isFallbackProbe
+                ? "公共列表代理暂不可用，已先通过 GitHub REST 拉取近期 Stars 并送入趋势队列；原始专题列表仍在队列重试中。"
+                : "";
+              mergeFallbackStarredIntoTaskData(
+                taskState,
+                restRes.user,
+                restRes.starredRepos,
+                "GitHub REST API (Starred Fallback)",
+                notice
+              );
+              if (restRes.user.avatarUrl && !taskState.data.user.avatarDataUri) {
+                void fetchAvatarAsDataUri(restRes.user.avatarUrl, signal).then((uri) => {
+                  if (uri && taskState.data?.user && !signal?.aborted) {
+                    taskState.data.user.avatarDataUri = uri;
+                    writeTaskState(taskState);
+                  }
+                });
+              }
+            }
+            sq.completedCount += 1;
+            sq.lastError = "";
+            persistAndEmit({ dataChanged: true });
+            wakeRepoLoop();
+          } else if (restRes.notFound) {
+            sq.status = "not_found";
+            sq.items = [];
+            sq.lastError = `GitHub user not found: @${item.username}`;
+            persistAndEmit({ dataChanged: false });
+            wakeRepoLoop();
+            return;
+          } else if (restRes.rateLimited) {
+            quotaRemaining = 0;
+            const now = Date.now();
+            const minWaitMs = restRes.minWaitSec ? restRes.minWaitSec * 1000 : 0;
+            const targetMs = Math.max(
+              now + minWaitMs,
+              typeof resetSec === "number" && resetSec * 1000 > now ? resetSec * 1000 + 2000 : now + 60_000
+            );
+            resetSec = Math.ceil(targetMs / 1000);
+            writePersistedRateLimit({ limit: quotaLimit, remaining: 0, reset: resetSec, avgItemMs });
+            if (restRes.partialUser) ensureTaskUser(taskState, restRes.partialUser);
+            item.attempts = Number(item.attempts || 0) + 1;
+            item.nextRetryAt = targetMs;
+            item.waitingRateReset = true;
+            item.lastError = restRes.message || "GitHub REST rate limit exceeded";
+            sq.items.unshift(item);
+            sq.lastError = item.lastError;
+            persistAndEmit({ dataChanged: false });
+          } else if (item.optional && (taskState.data?.lists || []).length > 0) {
+            sq.completedCount += 1;
+            persistAndEmit({ dataChanged: false });
+          } else {
+            item.attempts = Number(item.attempts || 0) + 1;
+            const backoffMs = Math.min(60_000, 4000 * (2 ** Math.min(item.attempts - 1, 4)));
+            item.nextRetryAt = Date.now() + backoffMs;
+            item.waitingRateReset = false;
+            item.lastError = restRes.message || "REST request failed";
+            sq.items.push(item);
+            sq.lastError = item.lastError;
+            persistAndEmit({ dataChanged: false });
+          }
+        }
+      } catch (err) {
+        if (signal?.aborted || err?.name === "AbortError") {
+          sq.items.unshift(item);
+          break;
+        }
+
+        if (err?.message === "NOT_FOUND") {
+          const checkUser = await fetchRestUserProfile(item.username, signal);
+          if (signal?.aborted) {
+            sq.items.unshift(item);
+            break;
+          }
+          if (checkUser.notFound) {
+            sq.status = "not_found";
+            sq.items = [];
+            sq.lastError = `GitHub user not found: @${item.username}`;
+            persistAndEmit({ dataChanged: false });
+            wakeRepoLoop();
+            return;
+          }
+          if (item.kind === "list_page") {
+            if (item.page === 1) {
+              if (!taskState.parsed?.listSlug && sq.items.some((x) => x.kind === "list_page")) {
+                sq.completedCount += 1;
+                taskState.partialNotice = `${taskState.partialNotice ? taskState.partialNotice + " " : ""}清单 ${item.listSlug} 暂不可访问或已私密，已跳过。`;
+                persistAndEmit({ dataChanged: false });
+                continue;
+              }
+              sq.status = "not_found";
+              sq.items = [];
+              sq.lastError = `Star list "${item.listSlug}" not found for @${item.username} (or it is private).`;
+              persistAndEmit({ dataChanged: false });
+              wakeRepoLoop();
+              return;
+            }
+            sq.completedCount += 1;
+            persistAndEmit({ dataChanged: false });
+            continue;
+          }
+        }
+
+        item.attempts = Number(item.attempts || 0) + 1;
+        const hasFallbackData = (taskState.data?.lists || []).some((l) => l.isFallbackStarred && (l.repos || []).length > 0);
+        const maxFastBackoff = hasFallbackData && item.attempts >= 5 ? 120_000 : 60_000;
+        const backoffMs = Math.min(maxFastBackoff, 4000 * (2 ** Math.min(item.attempts - 1, 4)));
+        item.nextRetryAt = Date.now() + backoffMs;
+        item.waitingRateReset = false;
+        item.lastError = err?.message || "CORS proxy request failed";
+        sq.lastError = item.lastError;
+
+        // If user_tab proxy failed and we haven't probed REST fallback yet, queue REST probe immediately.
+        if (item.kind === "user_tab" && !item.probedFallback && !hasFallbackData) {
+          item.probedFallback = true;
+          sq.items.unshift({
+            id: `rest_starred:${item.username}:fallback`,
+            kind: "rest_starred",
+            username: item.username,
+            optional: false,
+            isFallbackProbe: true,
+            attempts: 0,
+            nextRetryAt: 0,
+            lastError: "",
+          });
+          sq.totalPlanned += 1;
+        }
+        sq.items.push(item);
+        persistAndEmit({ dataChanged: false });
+      }
+    }
+
+    if (!signal?.aborted && sq.items.length === 0 && sq.status !== "not_found") {
+      sq.status = "done";
+      sq.nextRetryAt = 0;
+      const hasLists = (taskState.data?.lists || []).some((l) => (l.repos || []).length > 0);
+      if (!hasLists) {
+        sq.status = "not_found";
+        sq.lastError = `No public Star Lists or starred repositories found for @${taskState.parsed.username}.`;
+      }
+      persistAndEmit({ dataChanged: false });
+      wakeRepoLoop();
+    }
+  };
+
+  const runRepoLoop = async () => {
+    const rq = taskState.repoQueue;
+    let consecutiveNetErrors = 0;
+    let pendingMinWaitSec = 0;
+    let checkedInitialRate = false;
+
+    const waitForQuotaReset = async () => {
+      while (!signal?.aborted) {
+        if (pendingMinWaitSec <= 0 && Date.now() - lastRateCheckMs >= 3000) {
+          const fresh = await fetchCoreRateLimit("", signal);
+          lastRateCheckMs = Date.now();
+          if (signal?.aborted) return false;
+          if (fresh) {
+            quotaLimit = fresh.limit || quotaLimit;
+            quotaRemaining = fresh.remaining;
+            resetSec = fresh.reset || resetSec;
+            if (fresh.remaining > 0) return true;
+          }
+        }
+        const nowMs = Date.now();
+        const minWaitMs = pendingMinWaitSec > 0 ? pendingMinWaitSec * 1000 : 0;
+        pendingMinWaitSec = 0;
+        const targetMs = Math.max(
+          nowMs + minWaitMs,
+          typeof resetSec === "number" && Number.isFinite(resetSec) && resetSec * 1000 > nowMs
+            ? resetSec * 1000 + 2000
+            : nowMs + 60_000
+        );
+        resetSec = Math.ceil(targetMs / 1000);
+        writePersistedRateLimit({ limit: quotaLimit, remaining: 0, reset: resetSec, avgItemMs });
+        rq.status = "waiting_reset";
+        rq.nextRetryAt = targetMs;
+        persistAndEmit({ dataChanged: false });
+        await sleepAbortable(targetMs - nowMs, signal);
+        if (signal?.aborted) return false;
+
+        const afterWait = await fetchCoreRateLimit("", signal);
         lastRateCheckMs = Date.now();
         if (signal?.aborted) return false;
-        if (fresh) {
-          quotaLimit = fresh.limit || quotaLimit;
-          quotaRemaining = fresh.remaining;
-          resetSec = fresh.reset || resetSec;
-          if (fresh.remaining > 0) return true;
+        if (afterWait) {
+          quotaLimit = afterWait.limit || quotaLimit;
+          quotaRemaining = afterWait.remaining;
+          resetSec = afterWait.reset || resetSec;
+          if (afterWait.remaining > 0) {
+            rq.nextRetryAt = 0;
+            return true;
+          }
+        } else {
+          quotaRemaining = quotaLimit;
+          rq.nextRetryAt = 0;
+          return true;
+        }
+      }
+      return false;
+    };
+
+    while (!signal?.aborted) {
+      enqueueDataReposToTask(taskState);
+      if (rq.pendingRepos.length === 0) {
+        if (taskState.sourceQueue.status === "done" || taskState.sourceQueue.status === "not_found") {
+          rq.status = "done";
+          rq.currentRepo = "";
+          rq.nextRetryAt = 0;
+          break;
+        }
+        rq.status = taskState.data ? "waiting_source" : "idle";
+        rq.currentRepo = "";
+        persistAndEmit({ dataChanged: false });
+        await waitRepoSignal();
+        continue;
+      }
+
+      // Let urgent source REST items use the last 1-2 requests before Queue 2 consumes them.
+      const sourceNeedsRestSoon = taskState.sourceQueue.items.some(
+        (it) => it.kind === "rest_starred" && Number(it.nextRetryAt || 0) <= Date.now()
+      );
+      if (sourceNeedsRestSoon && quotaRemaining !== null && quotaRemaining <= 2) {
+        await sleepAbortable(600, signal);
+        continue;
+      }
+
+      if (!checkedInitialRate) {
+        checkedInitialRate = true;
+        const rateInfo = await fetchCoreRateLimit("", signal);
+        lastRateCheckMs = Date.now();
+        if (signal?.aborted) break;
+        if (rateInfo) {
+          quotaLimit = rateInfo.limit || quotaLimit;
+          quotaRemaining = rateInfo.remaining;
+          resetSec = rateInfo.reset || resetSec;
         }
       }
 
-      const nowMs = Date.now();
-      const minWaitMs = pendingMinWaitSec > 0 ? pendingMinWaitSec * 1000 : 0;
-      pendingMinWaitSec = 0;
-      const targetMs = Math.max(
-        nowMs + minWaitMs,
-        typeof resetSec === "number" && Number.isFinite(resetSec) && resetSec * 1000 > nowMs
-          ? resetSec * 1000 + 2000
-          : nowMs + 60_000
-      );
-      resetSec = Math.ceil(targetMs / 1000);
-      writePersistedRateLimit({ limit: quotaLimit, remaining: 0, reset: resetSec, avgItemMs });
-      emitProgress("waiting_reset", queue[nextIdx] || "");
-      await sleepAbortable(targetMs - nowMs, signal);
-      if (signal?.aborted) return false;
-
-      const afterWait = await fetchCoreRateLimit(token, signal);
-      lastRateCheckMs = Date.now();
-      if (signal?.aborted) return false;
-      if (afterWait) {
-        quotaLimit = afterWait.limit || quotaLimit;
-        quotaRemaining = afterWait.remaining;
-        resetSec = afterWait.reset || resetSec;
-        if (afterWait.remaining > 0) return true;
-      } else {
-        quotaRemaining = quotaLimit;
-        return true;
+      if (quotaRemaining !== null && quotaRemaining <= 0) {
+        const ok = await waitForQuotaReset();
+        if (!ok) break;
       }
-    }
-    return false;
-  }
 
-  function recordUnavailable(fullName, httpStatus, unavailableUpdates) {
-    const ttlMs = httpStatus === 202 ? 5 * 60 * 1000 : TREND_UNAVAILABLE_TTL_MS;
-    const now = Date.now();
-    unavailableUpdates[fullName] = { status: httpStatus || 0, cachedAt: now, expiresAt: now + ttlMs };
-    failedCount += 1;
-    consecutiveNetErrors = 0;
-  }
+      const fullName = rq.pendingRepos[0];
+      if (!fullName) continue;
 
-  while (nextIdx < totalToFetch && !signal?.aborted) {
-    if (quotaRemaining !== null && quotaRemaining <= 0) {
-      const ok = await waitForQuotaReset();
-      if (!ok) break;
-    }
+      rq.status = "running";
+      rq.currentRepo = fullName;
+      rq.nextRetryAt = 0;
+      persistAndEmit({ dataChanged: false });
 
-    if (token && concurrency > 1) {
-      const batchSize =
-        quotaRemaining !== null
-          ? Math.min(concurrency, quotaRemaining, totalToFetch - nextIdx)
-          : Math.min(concurrency, totalToFetch - nextIdx);
-      const batchIndices = [];
-      for (let i = 0; i < Math.max(1, batchSize); i++) {
-        batchIndices.push(nextIdx++);
-      }
-      emitProgress("running", queue[batchIndices[0]]);
       const t0 = Date.now();
-      let hitRateLimit = false;
-      const cacheUpdates = {};
-      const unavailableUpdates = {};
-      const retryIndices = [];
-
-      await Promise.all(
-        batchIndices.map(async (idx) => {
-          const fullName = queue[idx];
-          const res = await fetchRepoStarHistory(fullName, token, signal);
-          if (res.aborted) return;
-          if (res.limit) quotaLimit = res.limit;
-          if (res.remaining !== null && Number.isFinite(res.remaining)) {
-            quotaRemaining = quotaRemaining === null ? res.remaining : Math.min(quotaRemaining, res.remaining);
-          }
-          if (res.reset && Number.isFinite(res.reset)) {
-            resetSec = res.reset;
-          }
-          if (res.rateLimited) {
-            hitRateLimit = true;
-            quotaRemaining = 0;
-            retryIndices.push(idx);
-          } else if (res.metrics) {
-            applyRepoMetrics(data, fullName, res.metrics);
-            cacheUpdates[fullName] = { ...res.metrics, cachedAt: Date.now() };
-            fetchedCount += 1;
-            consecutiveNetErrors = 0;
-          } else if (res.networkError) {
-            consecutiveNetErrors += 1;
-            retryIndices.push(idx);
-          } else {
-            recordUnavailable(fullName, res.httpStatus, unavailableUpdates);
-          }
-        })
-      );
-
-      writeTrendCacheEntries(cacheUpdates);
-      writeUnavailableTrendEntries(unavailableUpdates);
-      const elapsed = Math.max(80, Date.now() - t0);
-      avgItemMs = avgItemMs * 0.7 + (elapsed / batchIndices.length) * 0.3;
-
-      if (retryIndices.length) {
-        nextIdx = Math.min(nextIdx, ...retryIndices);
-      }
-      if (hitRateLimit) {
-        quotaRemaining = 0;
-      }
-      writePersistedRateLimit({ limit: quotaLimit, remaining: quotaRemaining, reset: resetSec, avgItemMs });
-      if (Object.keys(cacheUpdates).length || Object.keys(unavailableUpdates).length) {
-        onRepoApplied?.({
-          fetchedCount,
-          cachedHits: readyBeforeQueue,
-          readyCount: readyBeforeQueue + fetchedCount,
-          unavailableCount: preUnavailableCount + failedCount,
-          pendingCount: Math.max(0, totalToFetch - nextIdx),
-        });
-      }
-      if (consecutiveNetErrors >= 3) {
-        emitProgress("network_paused", queue[nextIdx] || "");
-        return {
-          phase: "network_paused",
-          totalUnique,
-          readyCount: readyBeforeQueue + fetchedCount,
-          cachedHits: readyBeforeQueue,
-          fetchedCount,
-          unavailableCount: preUnavailableCount + failedCount,
-          failedCount,
-          pendingCount: Math.max(0, totalToFetch - nextIdx),
-        };
-      }
-    } else {
-      const idx = nextIdx;
-      const fullName = queue[idx];
-      emitProgress("running", fullName);
-      const t0 = Date.now();
-      const res = await fetchRepoStarHistory(fullName, token, signal);
+      const res = await fetchRepoStarHistory(fullName, "", signal);
       if (res.aborted || signal?.aborted) break;
 
       if (res.limit) quotaLimit = res.limit;
@@ -1853,58 +2556,47 @@ export async function runRecentStarsQueue(
 
       if (res.networkError) {
         consecutiveNetErrors += 1;
-        if (consecutiveNetErrors >= 3) {
-          emitProgress("network_paused", fullName);
-          return {
-            phase: "network_paused",
-            totalUnique,
-            readyCount: readyBeforeQueue + fetchedCount,
-            cachedHits: readyBeforeQueue,
-            fetchedCount,
-            unavailableCount: preUnavailableCount + failedCount,
-            failedCount,
-            pendingCount: Math.max(0, totalToFetch - nextIdx),
-          };
-        }
-        await sleepAbortable(1500, signal);
+        const waitMs = consecutiveNetErrors >= 3 ? Math.min(45_000, 10_000 * (consecutiveNetErrors - 1)) : 2000;
+        rq.status = consecutiveNetErrors >= 3 ? "waiting_retry" : "running";
+        rq.nextRetryAt = Date.now() + waitMs;
+        rq.lastError = "Network connection issue; retrying repo trend queue automatically.";
+        persistAndEmit({ dataChanged: false });
+        await sleepAbortable(waitMs, signal);
         continue;
       }
 
       consecutiveNetErrors = 0;
-      nextIdx += 1;
+      rq.pendingRepos.shift();
       const elapsed = Math.max(80, Date.now() - t0);
       avgItemMs = avgItemMs * 0.7 + elapsed * 0.3;
+      rq.avgItemMs = Math.round(avgItemMs);
       writePersistedRateLimit({ limit: quotaLimit, remaining: quotaRemaining, reset: resetSec, avgItemMs });
 
       if (res.metrics) {
-        applyRepoMetrics(data, fullName, res.metrics);
+        applyRepoMetrics(taskState.data, fullName, res.metrics);
         writeTrendCacheEntries({ [fullName]: { ...res.metrics, cachedAt: Date.now() } });
-        fetchedCount += 1;
+        rq.fetchedCount += 1;
       } else {
-        const unavailableUpdates = {};
-        recordUnavailable(fullName, res.httpStatus, unavailableUpdates);
-        writeUnavailableTrendEntries(unavailableUpdates);
+        const ttlMs = res.httpStatus === 202 ? 5 * 60 * 1000 : TREND_UNAVAILABLE_TTL_MS;
+        const now = Date.now();
+        writeUnavailableTrendEntries({ [fullName]: { status: res.httpStatus || 0, cachedAt: now, expiresAt: now + ttlMs } });
+        rq.failedCount += 1;
       }
-      onRepoApplied?.({
-        fetchedCount,
-        cachedHits: readyBeforeQueue,
-        readyCount: readyBeforeQueue + fetchedCount,
-        unavailableCount: preUnavailableCount + failedCount,
-        pendingCount: Math.max(0, totalToFetch - nextIdx),
-      });
+
+      rq.lastError = "";
+      persistAndEmit({ dataChanged: true });
     }
+  };
+
+  await Promise.all([runSourceLoop(), runRepoLoop()]);
+
+  if (signal?.aborted) {
+    enqueueDataReposToTask(taskState);
+    recomputeTaskEta(taskState);
+    writeTaskState(taskState);
+    return taskState;
   }
 
-  const phase = signal?.aborted ? "aborted" : "done";
-  emitProgress(phase);
-  return {
-    phase,
-    totalUnique,
-    readyCount: readyBeforeQueue + fetchedCount,
-    cachedHits: readyBeforeQueue,
-    fetchedCount,
-    unavailableCount: preUnavailableCount + failedCount,
-    failedCount,
-    pendingCount: Math.max(0, totalToFetch - nextIdx),
-  };
+  persistAndEmit({ dataChanged: true });
+  return taskState;
 }
