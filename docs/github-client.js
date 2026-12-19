@@ -1353,6 +1353,8 @@ function normalizeTaskState(raw, nowMs = Date.now()) {
     status: String(raw.status || (sqItems.length ? "queued" : "completed")),
     paused: Boolean(raw.paused),
     mode: raw.mode === "lists" ? "lists" : raw.mode === "overview" ? "overview" : parsed.listSlug ? "lists" : "overview",
+    modeUserChosen: Boolean(raw.modeUserChosen),
+    bypassCache: Boolean(raw.bypassCache),
     selectedListSlug: String(raw.selectedListSlug || parsed.listSlug || data?.lists?.[0]?.slug || ""),
     sourceLabel: String(raw.sourceLabel || ""),
     partialNotice: String(raw.partialNotice || ""),
@@ -1434,7 +1436,7 @@ function normalizeLegacyUrlCacheEntry(key, entry, nowMs = Date.now()) {
   );
 }
 
-export function createTaskState(parsed, { inputUrl = "", mode = "", selectedListSlug = "", nowMs = Date.now() } = {}) {
+export function createTaskState(parsed, { inputUrl = "", mode = "", selectedListSlug = "", nowMs = Date.now(), bypassCache = false } = {}) {
   const targetKey = buildTargetKey(parsed);
   const canonicalUrl = buildCanonicalStarsUrl(parsed);
   const initialItems = makeInitialSourceItems(parsed, nowMs);
@@ -1453,6 +1455,8 @@ export function createTaskState(parsed, { inputUrl = "", mode = "", selectedList
     status: "queued",
     paused: false,
     mode: parsed.listSlug ? "lists" : mode === "lists" ? "lists" : "overview",
+    modeUserChosen: false,
+    bypassCache: Boolean(bypassCache),
     selectedListSlug: parsed.listSlug || selectedListSlug || "",
     sourceLabel: "",
     partialNotice: "",
@@ -2049,7 +2053,9 @@ function mergeListPageIntoTaskData(taskState, pageParsed, item, proxyLabel) {
   targetList.repoCount = targetList.repos.length;
   targetList.totalStars = targetList.repos.reduce((sum, r) => sum + Number(r.stargazerCount || 0), 0);
 
-  taskState.sourceLabel = `Public HTML (${proxyLabel || "CORS Proxy"})`;
+  if (!String(taskState.sourceLabel || "").startsWith("Cache +")) {
+    taskState.sourceLabel = `Public HTML (${proxyLabel || "CORS Proxy"})`;
+  }
 }
 
 function mergeFallbackStarredIntoTaskData(taskState, user, starredRepos, sourceLabel, partialNotice = "") {
@@ -2078,6 +2084,23 @@ function mergeFallbackStarredIntoTaskData(taskState, user, starredRepos, sourceL
   if (sourceLabel) taskState.sourceLabel = sourceLabel;
   if (partialNotice !== undefined) taskState.partialNotice = partialNotice;
   return true;
+}
+
+function findCachedListTasksBySlug(username, nowMs = Date.now()) {
+  const hits = new Map();
+  const prefix = `list:${String(username || "").toLowerCase()}/`;
+  for (const [key, task] of Object.entries(readTaskStateMap(nowMs))) {
+    if (!key.startsWith(prefix)) continue;
+    for (const lst of task.data?.lists || []) {
+      if (!lst || lst.isFallbackStarred || !lst.slug || !(lst.repos || []).length) continue;
+      const slugKey = lst.slug.toLowerCase();
+      const prev = hits.get(slugKey);
+      if (!prev || (task.updatedAt || 0) > prev.updatedAt) {
+        hits.set(slugKey, { list: lst, updatedAt: task.updatedAt || 0 });
+      }
+    }
+  }
+  return hits;
 }
 
 export function enqueueDataReposToTask(taskState, nowMs = Date.now()) {
@@ -2385,21 +2408,61 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
             dropPendingFallbackItems(sq);
             const expectedHint = tabParsed.listSummaries.reduce((sum, s) => sum + Number(s.expectedCount || 0), 0);
             sq.expectedRepoHint = Math.max(sq.expectedRepoHint || 0, expectedHint);
-            const listItems = tabParsed.listSummaries.map((summary) => ({
-              id: `list:${summary.slug}:p1`,
-              kind: "list_page",
-              username: tabParsed.user.login,
-              listSlug: summary.slug,
-              page: 1,
-              pageUrl: `https://github.com/stars/${tabParsed.user.login}/lists/${summary.slug}`,
-              summary,
-              optional: false,
-              attempts: 0,
-              nextRetryAt: 0,
-              lastError: "",
-            }));
+            const cachedHits = taskState.bypassCache
+              ? new Map()
+              : findCachedListTasksBySlug(tabParsed.user.login);
+            if (!Array.isArray(taskState.data.lists)) taskState.data.lists = [];
+            for (const lst of taskState.data.lists) {
+              if (!lst || lst.isFallbackStarred || !lst.slug || !(lst.repos || []).length) continue;
+              const key = lst.slug.toLowerCase();
+              if (!cachedHits.has(key)) cachedHits.set(key, { list: lst, updatedAt: Date.now() });
+            }
+            if (cachedHits.size > 0) {
+              taskState.data.lists = taskState.data.lists.filter((l) => !l.isFallbackStarred);
+            }
+            let reusedCount = 0;
+            let reusedFromCache = 0;
+            const listItems = [];
+            for (const summary of tabParsed.listSummaries) {
+              const hit = cachedHits.get(String(summary.slug || "").toLowerCase());
+              if (hit) {
+                const slugKey = String(summary.slug || hit.list.slug).toLowerCase();
+                const alreadyPresent = taskState.data.lists.some(
+                  (l) => !l.isFallbackStarred && String(l.slug || "").toLowerCase() === slugKey
+                );
+                if (!alreadyPresent) {
+                  const cloned = cloneJsonData(hit.list);
+                  if (summary.name) cloned.name = summary.name;
+                  if (!cloned.description && summary.description) cloned.description = summary.description;
+                  if (summary.url) cloned.url = summary.url;
+                  cloned.repoCount = (cloned.repos || []).length;
+                  cloned.totalStars = (cloned.repos || []).reduce((s, r) => s + Number(r.stargazerCount || 0), 0);
+                  taskState.data.lists.push(cloned);
+                  reusedFromCache += 1;
+                }
+                reusedCount += 1;
+                continue;
+              }
+              listItems.push({
+                id: `list:${summary.slug}:p1`,
+                kind: "list_page",
+                username: tabParsed.user.login,
+                listSlug: summary.slug,
+                page: 1,
+                pageUrl: `https://github.com/stars/${tabParsed.user.login}/lists/${summary.slug}`,
+                summary,
+                optional: false,
+                attempts: 0,
+                nextRetryAt: 0,
+                lastError: "",
+              });
+            }
             sq.items.push(...listItems);
-            sq.totalPlanned += listItems.length;
+            sq.totalPlanned += listItems.length + reusedCount;
+            sq.completedCount += reusedCount;
+            if (reusedFromCache > 0) {
+              taskState.sourceLabel = `Cache + Public HTML (${proxyLabel})`;
+            }
             taskState.partialNotice = "";
           } else {
             if (tabParsed.starredRepos.length > 0) {

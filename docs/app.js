@@ -1260,22 +1260,32 @@ function closeShareModal() {
 function applyTaskViewDefaultsIfNeeded(task) {
   const nonEmpty = (task.data?.lists || []).filter((l) => (l.repos || []).length > 0);
   if (!nonEmpty.length) return;
+  const realLists = nonEmpty.filter((l) => !l.isFallbackStarred);
 
   if (task.parsed?.listSlug) {
     const matched = nonEmpty.find((l) => l.slug.toLowerCase() === task.parsed.listSlug.toLowerCase());
     state.mode = "lists";
     state.selectedListSlug = matched ? matched.slug : nonEmpty[0].slug;
-  } else if (task.mode === "lists") {
-    const matched = nonEmpty.find((l) => l.slug.toLowerCase() === String(task.selectedListSlug || "").toLowerCase());
-    state.mode = "lists";
-    state.selectedListSlug = matched ? matched.slug : nonEmpty[0].slug;
+  } else if (realLists.length > 0) {
+    const wantLists = task.mode === "lists" && task.modeUserChosen;
+    if (wantLists) {
+      const matched = realLists.find(
+        (l) => l.slug.toLowerCase() === String(task.selectedListSlug || "").toLowerCase()
+      );
+      state.mode = "lists";
+      state.selectedListSlug = (matched || realLists[0]).slug;
+    } else {
+      state.mode = "overview";
+      const probeSlug = String(task.selectedListSlug || state.selectedListSlug || "").toLowerCase();
+      const matched = realLists.find((l) => l.slug.toLowerCase() === probeSlug);
+      state.selectedListSlug = (matched || realLists[0]).slug;
+    }
   } else if (nonEmpty.length === 1 && nonEmpty[0].isFallbackStarred) {
     state.mode = "lists";
     state.selectedListSlug = nonEmpty[0].slug;
   } else {
     state.mode = "overview";
-    const matched = nonEmpty.find((l) => l.slug.toLowerCase() === String(state.selectedListSlug || "").toLowerCase());
-    state.selectedListSlug = matched ? matched.slug : nonEmpty[0].slug;
+    state.selectedListSlug = nonEmpty[0]?.slug || "";
   }
   task.mode = state.mode;
   task.selectedListSlug = state.selectedListSlug;
@@ -1290,6 +1300,12 @@ async function startActiveTaskRunner(task) {
 
   let lastRenderedListCount = (task.data?.lists || []).filter((l) => (l.repos || []).length > 0).length;
   let lastRenderedFetched = task.repoQueue?.fetchedCount || 0;
+  let lastRenderedHasData = lastRenderedListCount > 0;
+  let lastRenderedFallbackOnly =
+    lastRenderedHasData &&
+    (task.data?.lists || [])
+      .filter((l) => (l.repos || []).length > 0)
+      .every((l) => l.isFallbackStarred);
 
   await runDualQueueTask(task, {
     signal: controller.signal,
@@ -1300,12 +1316,16 @@ async function startActiveTaskRunner(task) {
 
       const nonEmpty = (updatedTask.data?.lists || []).filter((l) => (l.repos || []).length > 0);
       if (dataChanged && nonEmpty.length > 0) {
-        const hadData = Boolean(state.data?.lists?.some((l) => (l.repos || []).length > 0));
+        const hadData = lastRenderedHasData;
+        const wasFallbackOnly = lastRenderedFallbackOnly;
+        const hasRealListsNow = nonEmpty.some((l) => !l.isFallbackStarred);
+        const viewReset = !hadData || (wasFallbackOnly && hasRealListsNow);
         state.data = updatedTask.data;
         state.sourceLabel = updatedTask.sourceLabel || state.sourceLabel;
         state.partialNotice = updatedTask.partialNotice || "";
-        if (!hadData) {
+        if (viewReset) {
           applyTaskViewDefaultsIfNeeded(updatedTask);
+          writeTaskState(updatedTask);
         } else {
           const validSlug = nonEmpty.some((l) => l.slug.toLowerCase() === state.selectedListSlug.toLowerCase());
           if (!validSlug) state.selectedListSlug = nonEmpty[0].slug;
@@ -1313,7 +1333,7 @@ async function startActiveTaskRunner(task) {
 
         const fetchedNow = updatedTask.repoQueue?.fetchedCount || 0;
         const shouldRenderCard =
-          !hadData ||
+          viewReset ||
           nonEmpty.length !== lastRenderedListCount ||
           updatedTask.status === "completed" ||
           updatedTask.repoQueue.pendingRepos.length === 0 ||
@@ -1322,6 +1342,8 @@ async function startActiveTaskRunner(task) {
         if (shouldRenderCard) {
           lastRenderedListCount = nonEmpty.length;
           lastRenderedFetched = fetchedNow;
+          lastRenderedHasData = true;
+          lastRenderedFallbackOnly = nonEmpty.every((l) => l.isFallbackStarred);
           renderCurrentCard();
         }
       }
@@ -1401,6 +1423,7 @@ async function startOrResumeUrlTarget(rawInput, { forceRefresh = false, autoResu
       inputUrl: canonicalUrl,
       mode: parsed.listSlug ? "lists" : state.mode,
       selectedListSlug: parsed.listSlug || "",
+      bypassCache: forceRefresh,
     });
     state.fromLocalCache = false;
     state.sourceLabel = "Queued Task";
@@ -1413,6 +1436,7 @@ async function startOrResumeUrlTarget(rawInput, { forceRefresh = false, autoResu
   if (nonEmpty.length > 0) {
     state.data = task.data;
     applyTaskViewDefaultsIfNeeded(task);
+    writeTaskState(task);
     renderCurrentCard();
   } else {
     state.data = null;
@@ -1454,6 +1478,7 @@ function activateTaskInstance(task, { fromLocalCache = false, autoRun = true } =
   if (nonEmpty.length > 0) {
     state.data = task.data;
     applyTaskViewDefaultsIfNeeded(task);
+    writeTaskState(task);
     renderCurrentCard();
   }
   renderRecentCacheBar();
@@ -1882,6 +1907,7 @@ function initEvents() {
     const btn = e.target.closest("button[data-mode]");
     if (!btn) return;
     state.mode = btn.dataset.mode;
+    if (state.taskRunner.task) state.taskRunner.task.modeUserChosen = true;
     renderCurrentCard();
     persistViewChangesToActiveTask();
   });
@@ -1897,6 +1923,7 @@ function initEvents() {
   els.listSelect.addEventListener("change", () => {
     state.selectedListSlug = els.listSelect.value;
     state.mode = "lists";
+    if (state.taskRunner.task) state.taskRunner.task.modeUserChosen = true;
     renderCurrentCard();
     persistViewChangesToActiveTask();
   });
@@ -1906,6 +1933,7 @@ function initEvents() {
     if (!btn) return;
     state.selectedListSlug = btn.dataset.slug;
     state.mode = "lists";
+    if (state.taskRunner.task) state.taskRunner.task.modeUserChosen = true;
     renderCurrentCard();
     persistViewChangesToActiveTask();
   });
