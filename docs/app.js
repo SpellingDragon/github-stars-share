@@ -473,9 +473,12 @@ function renderTaskStatusUI() {
 
   const canRefresh = task.targetKey && !task.targetKey.startsWith("import:");
   const hasExportableData = Boolean(task.data?.user?.login);
+  const sqActive = Array.isArray(sq.activeItems) ? sq.activeItems : [];
+  const sqPendingVisible = (sq.items || []).filter((it) => !it.isHedge || it._counted);
+  const sqRemainingCount = sqActive.length + sqPendingVisible.length;
   const hasFallbackAndStillProbing =
     (task.data?.lists || []).some((l) => l.isFallbackStarred && (l.repos || []).length > 0) &&
-    sq.items.some((it) => it.kind === "user_tab" || it.kind === "list_page");
+    [...(sq.items || []), ...sqActive].some((it) => it.kind === "user_tab" || it.kind === "list_page");
 
   const etaRemMs = Math.max(0, Number(eta?.estimatedCompletionAt || nowMs) - nowMs);
   const etaDurStr = formatDuration(etaRemMs, state.lang);
@@ -517,7 +520,7 @@ function renderTaskStatusUI() {
         ? `${restoredPrefix}Queues paused (List ${sq.completedCount}/${sq.totalPlanned} · Trends ${readyCount}/${totalUnique}${etaSuffix}).`
         : `${restoredPrefix}双队列已暂停（队列一 ${sq.completedCount}/${sq.totalPlanned} · 队列二 ${readyCount}/${totalUnique}${etaSuffix}）。`,
       {
-        showLoadTrends: sq.items.length > 0 || pendingReposCount > 0,
+        showLoadTrends: sq.items.length > 0 || (sq.activeItems?.length || 0) > 0 || pendingReposCount > 0,
         showKeepFallback: hasFallbackAndStillProbing,
         showRefreshUrl: canRefresh,
         showExportState: true,
@@ -574,7 +577,7 @@ function renderTaskStatusUI() {
   }[sq.status] || sq.status;
   els.q1Badge.textContent = `${q1StatusText} · ${sq.completedCount}/${sq.totalPlanned}`;
 
-  const nextQ1Item = sq.items[0];
+  const nextQ1Item = sqPendingVisible[0];
   if (sq.status === "done") {
     const listNum = (task.data?.lists || []).filter((l) => (l.repos || []).length > 0).length;
     els.q1Meta.textContent = isEn
@@ -584,13 +587,18 @@ function renderTaskStatusUI() {
     els.q1Meta.textContent = sq.lastError || (isEn ? "Target not found." : "未找到目标账号或清单。");
   } else if (sq.lastError && (sq.status === "waiting_retry" || sq.status === "waiting_reset")) {
     els.q1Meta.textContent = isEn
-      ? `Last notice: ${sq.lastError} (${sq.items.length} request(s) queued; retrying automatically)`
-      : `最近状态：${sq.lastError}（剩余 ${sq.items.length} 个请求，将自动继续消费）`;
+      ? `Last notice: ${sq.lastError} (${sqRemainingCount} request(s) queued; retrying automatically)`
+      : `最近状态：${sq.lastError}（剩余 ${sqRemainingCount} 个请求，将自动继续消费）`;
+  } else if (sqActive.length > 0) {
+    const activeDesc = sqActive[0] ? sqActive[0].listSlug || sqActive[0].username : "";
+    els.q1Meta.textContent = isEn
+      ? `Fetching ${activeDesc} · ${sqRemainingCount} request(s) remaining · Feeding repos into Queue 2`
+      : `正在抓取 ${activeDesc} · 剩余 ${sqRemainingCount} 个请求 · 消费后自动送入队列二`;
   } else {
     const itemDesc = nextQ1Item ? nextQ1Item.listSlug || nextQ1Item.username : "";
     els.q1Meta.textContent = isEn
-      ? `Pending ${sq.items.length} request(s)${itemDesc ? ` · Next: ${itemDesc}` : ""} · Feeding repos into Queue 2`
-      : `队列剩余 ${sq.items.length} 个请求${itemDesc ? ` · 下一项: ${itemDesc}` : ""} · 消费后自动送入队列二`;
+      ? `Pending ${sqRemainingCount} request(s)${itemDesc ? ` · Next: ${itemDesc}` : ""} · Feeding repos into Queue 2`
+      : `队列剩余 ${sqRemainingCount} 个请求${itemDesc ? ` · 下一项: ${itemDesc}` : ""} · 消费后自动送入队列二`;
   }
 
   const processedQ2 = readyCount + unavailableCount;
@@ -2000,15 +2008,12 @@ async function boot() {
   applyLanguage();
   initEvents();
 
-  try {
-    state.galleryItems = await fetchGalleryIndex();
-  } catch {
-    state.galleryItems = [];
-  }
-  renderGalleryPanel();
+  const galleryPromise = fetchGalleryIndex().catch(() => []);
 
   const snapshotToken = readSnapshotTokenFromLocation(window.location);
   if (snapshotToken) {
+    state.galleryItems = await galleryPromise;
+    renderGalleryPanel();
     await loadFromSnapshotToken(snapshotToken);
     return;
   }
@@ -2016,6 +2021,8 @@ async function boot() {
   const urlParams = new URLSearchParams(window.location.search);
   const galleryId = urlParams.get("gallery");
   if (galleryId) {
+    state.galleryItems = await galleryPromise;
+    renderGalleryPanel();
     await loadGalleryEntryById(galleryId, { fallbackToDemo: true });
     return;
   }
@@ -2023,10 +2030,15 @@ async function boot() {
   const queryUrl = urlParams.get("url") || urlParams.get("u");
   if (queryUrl) {
     els.urlInput.value = queryUrl;
-    await startOrResumeUrlTarget(queryUrl, { autoResumePaused: true });
+    const targetPromise = startOrResumeUrlTarget(queryUrl, { autoResumePaused: true });
+    state.galleryItems = await galleryPromise;
+    renderGalleryPanel();
+    await targetPromise;
     return;
   }
 
+  state.galleryItems = await galleryPromise;
+  renderGalleryPanel();
   restoreLastSessionOrDemo();
 }
 

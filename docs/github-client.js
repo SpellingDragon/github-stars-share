@@ -15,6 +15,11 @@ const URL_CACHE_MAX_ENTRIES = 12;
 const RATE_LIMIT_STALE_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_ITEM_MS = 650;
 const DEFAULT_SOURCE_STEP_MS = 1400;
+const SOURCE_QUEUE_CONCURRENCY = 3;
+const REPO_TREND_CONCURRENCY = 2;
+const USER_TAB_HEDGE_DELAY_MS = 2000;
+const PROXY_COOLDOWN_BASE_MS = 30_000;
+const PROXY_COOLDOWN_MAX_MS = 5 * 60_000;
 
 export const LANG_COLORS = {
   Python: "#3572A5",
@@ -278,6 +283,21 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 15000) {
   }
 }
 
+async function fetchTextWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const externalSignal = options.signal || null;
+  const linked = createLinkedAbortControl(externalSignal, timeoutMs);
+  try {
+    const resp = await fetch(url, { ...options, signal: linked.signal });
+    const text = await resp.text();
+    return { resp, text };
+  } catch (err) {
+    if (externalSignal?.aborted) throw makeAbortError();
+    throw err;
+  } finally {
+    linked.cleanup();
+  }
+}
+
 async function runGraphQL(token, query, variables = {}) {
   const { resp, text, json } = await fetchJsonWithTimeout(
     "https://api.github.com/graphql",
@@ -447,23 +467,46 @@ export async function fetchViaGraphQL({ username, listSlug, token, includePrivat
   };
 }
 
+const proxyHealth = new Map();
+
+function markProxySuccess(label, latencyMs) {
+  proxyHealth.set(label, { failCount: 0, cooldownUntil: 0, lastLatencyMs: latencyMs || 0 });
+}
+
+function markProxyFailure(label) {
+  const prev = proxyHealth.get(label) || { failCount: 0, cooldownUntil: 0, lastLatencyMs: 0 };
+  const failCount = prev.failCount + 1;
+  const cooldownMs = Math.min(PROXY_COOLDOWN_MAX_MS, PROXY_COOLDOWN_BASE_MS * 2 ** Math.min(failCount - 1, 4));
+  proxyHealth.set(label, {
+    failCount,
+    cooldownUntil: Date.now() + cooldownMs,
+    lastLatencyMs: prev.lastLatencyMs || 0,
+  });
+}
+
+function getOrderedProxyCandidates(endpoints) {
+  const nowMs = Date.now();
+  const healthy = endpoints.filter((ep) => (proxyHealth.get(ep.label)?.cooldownUntil || 0) <= nowMs);
+  return healthy.length > 0 ? healthy : endpoints;
+}
+
 function buildProxyUrls(targetUrl, customProxy) {
   const encoded = encodeURIComponent(targetUrl);
   if (customProxy && customProxy.trim()) {
     const p = customProxy.trim();
     if (p.includes("{url}")) {
-      return [{ label: "Custom Proxy", url: p.replace("{url}", encoded), type: "raw" }];
+      return [{ label: "Custom Proxy", url: p.replace("{url}", encoded), timeoutMs: 14000 }];
     }
     if (p.endsWith("=")) {
-      return [{ label: "Custom Proxy", url: `${p}${encoded}`, type: "raw" }];
+      return [{ label: "Custom Proxy", url: `${p}${encoded}`, timeoutMs: 14000 }];
     }
     const sep = p.includes("?") ? "&" : "?";
-    return [{ label: "Custom Proxy", url: `${p}${sep}url=${encoded}`, type: "raw" }];
+    return [{ label: "Custom Proxy", url: `${p}${sep}url=${encoded}`, timeoutMs: 14000 }];
   }
   return [
-    { label: "allorigins-get", url: `https://api.allorigins.win/get?url=${encoded}`, type: "allorigins" },
-    { label: "allorigins-raw", url: `https://api.allorigins.win/raw?url=${encoded}`, type: "raw" },
-    { label: "codetabs", url: `https://api.codetabs.com/v1/proxy?quest=${encoded}`, type: "raw" },
+    { label: "cors.dev", url: `https://proxy.cors.dev/${targetUrl}`, timeoutMs: 7000 },
+    { label: "allorigins-raw", url: `https://api.allorigins.win/raw?url=${encoded}`, timeoutMs: 6000 },
+    { label: "codetabs", url: `https://api.codetabs.com/v1/proxy?quest=${encoded}`, timeoutMs: 4000 },
   ];
 }
 
@@ -478,25 +521,28 @@ function isLikelyGitHubHtml(html) {
 }
 
 async function probeProxyEndpoint(ep, timeoutMs, signal = null) {
-  const { resp, text, json } = await fetchJsonWithTimeout(ep.url, { signal }, timeoutMs);
-  if (!resp.ok) {
-    throw new Error(`${ep.label}: HTTP ${resp.status}`);
+  try {
+    const { resp, text } = await fetchTextWithTimeout(ep.url, { signal }, timeoutMs);
+    if (
+      resp.status === 404 ||
+      text.includes("<title>Page not found · GitHub") ||
+      text.includes("This is not the web page you are looking for")
+    ) {
+      const notFoundErr = new Error("NOT_FOUND");
+      notFoundErr.isNotFound = true;
+      throw notFoundErr;
+    }
+    if (!resp.ok) {
+      throw new Error(`${ep.label}: HTTP ${resp.status}`);
+    }
+    if (!isLikelyGitHubHtml(text)) {
+      throw new Error(`${ep.label}: non-GitHub response`);
+    }
+    return { html: text, proxyLabel: ep.label };
+  } catch (err) {
+    if (err && !err.proxyLabel) err.proxyLabel = ep.label;
+    throw err;
   }
-  const html = ep.type === "allorigins" ? json?.contents || "" : text;
-  const upstreamStatus = ep.type === "allorigins" ? Number(json?.status?.http_code || 200) : resp.status;
-  if (
-    upstreamStatus === 404 ||
-    html.includes("<title>Page not found · GitHub") ||
-    html.includes("This is not the web page you are looking for")
-  ) {
-    const notFoundErr = new Error("NOT_FOUND");
-    notFoundErr.isNotFound = true;
-    throw notFoundErr;
-  }
-  if (!isLikelyGitHubHtml(html)) {
-    throw new Error(`${ep.label}: non-GitHub response`);
-  }
-  return { html, proxyLabel: ep.label };
 }
 
 async function fetchHtmlViaProxy(targetUrl, customProxy, signal = null) {
@@ -504,32 +550,92 @@ async function fetchHtmlViaProxy(targetUrl, customProxy, signal = null) {
   const endpoints = buildProxyUrls(targetUrl, customProxy);
   const hasCustomProxy = Boolean(customProxy && customProxy.trim());
   if (hasCustomProxy) {
+    const ep = endpoints[0];
+    const t0 = Date.now();
     try {
-      return await probeProxyEndpoint(endpoints[0], 14000, signal);
+      const res = await probeProxyEndpoint(ep, ep.timeoutMs || 14000, signal);
+      markProxySuccess(ep.label, Date.now() - t0);
+      return res;
     } catch (err) {
       if (signal?.aborted) throw makeAbortError();
       if (err?.isNotFound) throw new Error("NOT_FOUND");
-      throw new Error(err?.name === "AbortError" ? `${endpoints[0].label}: timeout` : err?.message || "CORS proxy request failed");
+      markProxyFailure(ep.label);
+      throw new Error(err?.name === "AbortError" ? `${ep.label}: timeout` : err?.message || "CORS proxy request failed");
     }
+  }
+
+  const candidates = getOrderedProxyCandidates(endpoints);
+  const primary = candidates[0];
+  const primaryCtrl = new AbortController();
+  const onPrimaryAbort = () => primaryCtrl.abort();
+  signal?.addEventListener("abort", onPrimaryAbort, { once: true });
+  let primaryErr = null;
+  try {
+    const t0 = Date.now();
+    try {
+      const res = await probeProxyEndpoint(primary, primary.timeoutMs || 7000, primaryCtrl.signal);
+      markProxySuccess(primary.label, Date.now() - t0);
+      return res;
+    } catch (err) {
+      if (signal?.aborted) throw makeAbortError();
+      if (err?.isNotFound) throw new Error("NOT_FOUND");
+      markProxyFailure(primary.label);
+      primaryErr = err;
+    }
+  } finally {
+    signal?.removeEventListener("abort", onPrimaryAbort);
+    primaryCtrl.abort();
+  }
+
+  const fallbacks = candidates.slice(1);
+  if (!fallbacks.length) {
+    throw new Error(primaryErr?.name === "AbortError" ? `${primary.label}: timeout` : primaryErr?.message || "CORS proxy request failed");
   }
 
   const raceController = new AbortController();
   const onOuterAbort = () => raceController.abort();
   signal?.addEventListener("abort", onOuterAbort, { once: true });
   try {
-    return await Promise.any(endpoints.map((ep) => probeProxyEndpoint(ep, 12000, raceController.signal)));
+    return await Promise.any(
+      fallbacks.map(async (ep) => {
+        const t0 = Date.now();
+        try {
+          const res = await probeProxyEndpoint(ep, ep.timeoutMs || 5000, raceController.signal);
+          markProxySuccess(ep.label, Date.now() - t0);
+          return res;
+        } catch (err) {
+          if (!raceController.signal.aborted && !signal?.aborted && !err?.isNotFound) {
+            markProxyFailure(ep.label);
+          }
+          throw err;
+        }
+      })
+    );
   } catch (aggErr) {
     if (signal?.aborted) throw makeAbortError();
     const errs = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
     if (errs.some((e) => e?.isNotFound)) {
       throw new Error("NOT_FOUND");
     }
-    const msgs = errs.map((e) => (e?.name === "AbortError" ? "public proxy timeout" : e?.message || "failed"));
-    throw new Error(msgs.join("; ") || "CORS proxy request failed");
+    const msgs = [
+      primaryErr?.name === "AbortError" ? `${primary.label}: timeout` : primaryErr?.message,
+      ...errs.map((e) => (e?.name === "AbortError" ? `${e?.proxyLabel || "proxy"}: timeout` : e?.message || "failed")),
+    ];
+    throw new Error([...new Set(msgs.filter(Boolean))].join("; ") || "CORS proxy request failed");
   } finally {
     raceController.abort();
     signal?.removeEventListener("abort", onOuterAbort);
   }
+}
+
+function parseStarCountText(text) {
+  const m = String(text || "").match(/([\d,.]+)\s*([kKmM])?/);
+  if (!m) return 0;
+  let num = Number(m[1].replace(/,/g, ""));
+  if (!Number.isFinite(num)) return 0;
+  if (/k/i.test(m[2] || "")) num *= 1000;
+  else if (/m/i.test(m[2] || "")) num *= 1_000_000;
+  return Math.round(num);
 }
 
 function parseRepoCardElement(el) {
@@ -554,10 +660,10 @@ function parseRepoCardElement(el) {
     languageColor = (m ? m[1] : bg).trim() || "#8b949e";
   }
 
-  let stargazerCount = 0;
-  if (starEl) {
-    const digits = (starEl.textContent || "").replace(/[^\d]/g, "");
-    if (digits) stargazerCount = Number(digits);
+  let stargazerCount = starEl ? parseStarCountText(starEl.textContent) : 0;
+  if (!stargazerCount) {
+    const starWrap = el.querySelector('svg[aria-label="star"]')?.closest("span");
+    stargazerCount = parseStarCountText(starWrap?.textContent || "");
   }
 
   const language = (langEl?.textContent || "").trim();
@@ -585,7 +691,10 @@ function parseUserStarsTabHtml(html, fallbackUsername) {
     fallbackUsername;
   const name = (doc.querySelector('.p-name[itemprop="name"]')?.textContent || "").trim();
   const bioEl = doc.querySelector(".user-profile-bio");
-  const bio = bioEl && !bioEl.hasAttribute("hidden") ? (bioEl.textContent || "").trim() : "";
+  const bio =
+    bioEl && !bioEl.hasAttribute("hidden")
+      ? (bioEl.getAttribute("data-bio-text") || bioEl.textContent || "").trim()
+      : "";
 
   const avatarImg =
     doc.querySelector('img.avatar-user[src*="avatars.githubusercontent.com"]') ||
@@ -681,7 +790,18 @@ function parseListPageHtml(html, username, slug) {
     }
   }
 
-  const avatarImg = doc.querySelector(`img.avatar-user[alt="@${username}"], img.avatar-user`);
+  const login =
+    (doc.querySelector('.p-nickname[itemprop="additionalName"]')?.textContent || "").trim() || username;
+  const name = (doc.querySelector('.p-name[itemprop="name"]')?.textContent || "").trim();
+  const bioEl = doc.querySelector(".user-profile-bio");
+  const bio =
+    bioEl && !bioEl.hasAttribute("hidden")
+      ? (bioEl.getAttribute("data-bio-text") || bioEl.textContent || "").trim()
+      : "";
+
+  const avatarImg =
+    doc.querySelector(`img.avatar-user[src*="avatars.githubusercontent.com"]`) ||
+    doc.querySelector("img.avatar-user");
   const avatarUrl = (avatarImg?.getAttribute("src") || "").replace(/([?&])s=\d+/, "$1s=200");
 
   return {
@@ -691,6 +811,7 @@ function parseListPageHtml(html, username, slug) {
     repos,
     nextUrl,
     avatarUrl,
+    user: { login, name, bio, avatarUrl },
   };
 }
 
@@ -870,19 +991,70 @@ async function fetchRestUserProfile(username, signal = null) {
 }
 
 async function fetchRestStarredRepos(username, signal = null, existingUser = null) {
-  let user = existingUser?.login ? cloneJsonData(existingUser) : null;
-  if (!user || !user.avatarUrl) {
-    const profileRes = await fetchRestUserProfile(username, signal);
-    if (!profileRes.ok) return profileRes;
-    user = profileRes.user;
-  }
-
-  const starRes = await fetchRestJson(
-    `https://api.github.com/users/${encodeURIComponent(user.login || username)}/starred?per_page=100`,
+  const baseUser = existingUser?.login ? cloneJsonData(existingUser) : null;
+  const needsProfile = !baseUser || !baseUser.avatarUrl;
+  const profilePromise = needsProfile ? fetchRestUserProfile(username, signal) : Promise.resolve(null);
+  const starPromise = fetchRestJson(
+    `https://api.github.com/users/${encodeURIComponent(baseUser?.login || username)}/starred?per_page=100`,
     signal,
     15000
   );
-  if (!starRes.ok) return { ...starRes, partialUser: user };
+
+  let profileRes = null;
+  let starRes = null;
+  try {
+    [profileRes, starRes] = await Promise.all([profilePromise, starPromise]);
+  } catch (err) {
+    if (signal?.aborted) throw makeAbortError();
+    return {
+      ok: false,
+      notFound: false,
+      rateLimited: false,
+      networkError: true,
+      httpStatus: 0,
+      rate: { limit: null, remaining: null, reset: null },
+      partialUser: baseUser,
+      message: err?.message || "Network error",
+    };
+  }
+
+  let user = baseUser;
+  if (profileRes?.ok) {
+    const p = profileRes.user;
+    const login =
+      baseUser?.login && baseUser.login.toLowerCase() === p.login.toLowerCase() ? baseUser.login : p.login || username;
+    user = {
+      login,
+      name: p.name || baseUser?.name || "",
+      bio: p.bio || baseUser?.bio || "",
+      avatarUrl: p.avatarUrl || baseUser?.avatarUrl || "",
+      avatarDataUri: baseUser?.avatarDataUri || "",
+      url: baseUser?.url || p.url || `https://github.com/${login}`,
+      starsUrl: baseUser?.starsUrl || p.starsUrl || `https://github.com/${login}?tab=stars`,
+      followers: Math.max(Number(p.followers || 0), Number(baseUser?.followers || 0)),
+      totalStarred: Math.max(Number(p.totalStarred || 0), Number(baseUser?.totalStarred || 0)),
+    };
+  } else if (!user) {
+    if (!starRes.ok) {
+      const failure = starRes.rateLimited || starRes.notFound ? starRes : profileRes && !profileRes.ok ? profileRes : starRes;
+      return { ...failure, partialUser: profileRes?.ok ? profileRes.user : null };
+    }
+    user = {
+      login: username,
+      name: "",
+      bio: "",
+      avatarUrl: "",
+      avatarDataUri: "",
+      url: `https://github.com/${username}`,
+      starsUrl: `https://github.com/${username}?tab=stars`,
+      followers: 0,
+      totalStarred: 0,
+    };
+  }
+
+  if (!starRes.ok) {
+    return { ...starRes, partialUser: user || profileRes?.user || null };
+  }
   if (!Array.isArray(starRes.data)) {
     return {
       ok: false,
@@ -1100,7 +1272,7 @@ export function getCachedUnavailableRepoSet(data, nowMs = Date.now()) {
   return found;
 }
 
-function makeInitialSourceItems(parsed) {
+function makeInitialSourceItems(parsed, nowMs = Date.now()) {
   if (!parsed?.username) return [];
   if (parsed.listSlug) {
     return [
@@ -1117,15 +1289,6 @@ function makeInitialSourceItems(parsed) {
         nextRetryAt: 0,
         lastError: "",
       },
-      {
-        id: `profile:${parsed.username}`,
-        kind: "rest_profile",
-        username: parsed.username,
-        optional: true,
-        attempts: 0,
-        nextRetryAt: 0,
-        lastError: "",
-      },
     ];
   }
   return [
@@ -1136,6 +1299,17 @@ function makeInitialSourceItems(parsed) {
       optional: false,
       attempts: 0,
       nextRetryAt: 0,
+      lastError: "",
+    },
+    {
+      id: `rest_starred:${parsed.username}:hedge`,
+      kind: "rest_starred",
+      username: parsed.username,
+      optional: true,
+      isFallbackProbe: false,
+      isHedge: true,
+      attempts: 0,
+      nextRetryAt: nowMs + USER_TAB_HEDGE_DELAY_MS,
       lastError: "",
     },
   ];
@@ -1156,6 +1330,12 @@ function normalizeTaskState(raw, nowMs = Date.now()) {
   const sq = raw.sourceQueue && typeof raw.sourceQueue === "object" ? raw.sourceQueue : {};
   const rq = raw.repoQueue && typeof raw.repoQueue === "object" ? raw.repoQueue : {};
   const sqItems = Array.isArray(sq.items) ? cloneJsonData(sq.items) : [];
+  const sqActiveItems = Array.isArray(sq.activeItems) ? cloneJsonData(sq.activeItems) : [];
+  for (const act of sqActiveItems) {
+    if (act?.id && !sqItems.some((x) => x.id === act.id)) {
+      sqItems.unshift(act);
+    }
+  }
   const sqStatus = sq.status || (sqItems.length ? "queued" : "done");
   const persistedRate = readPersistedRateLimit(nowMs);
 
@@ -1180,8 +1360,13 @@ function normalizeTaskState(raw, nowMs = Date.now()) {
     sourceQueue: {
       status: sqStatus,
       items: sqItems,
+      activeItems: [],
       completedCount: Number(sq.completedCount || 0),
-      totalPlanned: Math.max(Number(sq.totalPlanned || 0), Number(sq.completedCount || 0) + sqItems.length),
+      totalPlanned: Math.max(
+        Number(sq.totalPlanned || 0),
+        Number(sq.completedCount || 0) +
+          sqItems.reduce((n, it) => n + (it?.isHedge && !it?._counted ? 0 : 1), 0)
+      ),
       nextRetryAt: Number(sq.nextRetryAt || 0),
       lastError: String(sq.lastError || ""),
       avgStepMs: Number(sq.avgStepMs) >= 100 ? Number(sq.avgStepMs) : DEFAULT_SOURCE_STEP_MS,
@@ -1211,7 +1396,7 @@ function normalizeTaskState(raw, nowMs = Date.now()) {
     task.repoQueue.status = "done";
   } else if (task.paused) {
     task.status = "paused";
-  } else if (task.status === "paused") {
+  } else if (task.status === "paused" || task.status === "completed") {
     task.status = "queued";
   }
   recomputeTaskEta(task, nowMs);
@@ -1252,7 +1437,8 @@ function normalizeLegacyUrlCacheEntry(key, entry, nowMs = Date.now()) {
 export function createTaskState(parsed, { inputUrl = "", mode = "", selectedListSlug = "", nowMs = Date.now() } = {}) {
   const targetKey = buildTargetKey(parsed);
   const canonicalUrl = buildCanonicalStarsUrl(parsed);
-  const initialItems = makeInitialSourceItems(parsed);
+  const initialItems = makeInitialSourceItems(parsed, nowMs);
+  const initialPlanned = initialItems.filter((it) => !(it.isHedge && !it._counted)).length;
   const task = {
     version: 1,
     taskId: `task_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1274,8 +1460,9 @@ export function createTaskState(parsed, { inputUrl = "", mode = "", selectedList
     sourceQueue: {
       status: "queued",
       items: initialItems,
+      activeItems: [],
       completedCount: 0,
-      totalPlanned: initialItems.length,
+      totalPlanned: initialPlanned,
       nextRetryAt: 0,
       lastError: "",
       avgStepMs: DEFAULT_SOURCE_STEP_MS,
@@ -1590,7 +1777,7 @@ export function computeRecentStarsFromHistory(weeks, nowSec = Math.floor(Date.no
   return { recentStars7d, recentStars30d };
 }
 
-export function getPendingTrendRepoNames(data, { excludeNames = null } = {}) {
+export function getPendingTrendRepoNames(data, { excludeNames = null, preferredSlug = "" } = {}) {
   const perList = [];
   for (const lst of data?.lists || []) {
     const items = [];
@@ -1604,7 +1791,18 @@ export function getPendingTrendRepoNames(data, { excludeNames = null } = {}) {
       items.push({ name, stars: Number(r.stargazerCount || 0) });
     }
     items.sort((a, b) => b.stars - a.stars || a.name.localeCompare(b.name));
-    if (items.length) perList.push(items);
+    if (items.length) {
+      perList.push({ slug: String(lst.slug || "").toLowerCase(), items });
+    }
+  }
+
+  const preferred = String(preferredSlug || "").toLowerCase();
+  if (preferred) {
+    const preferredIdx = perList.findIndex((entry) => entry.slug === preferred);
+    if (preferredIdx > 0) {
+      const [prefList] = perList.splice(preferredIdx, 1);
+      perList.unshift(prefList);
+    }
   }
 
   // Round-robin across lists so every topic list gets its top repositories enriched in order.
@@ -1613,10 +1811,10 @@ export function getPendingTrendRepoNames(data, { excludeNames = null } = {}) {
   let depth = 0;
   while (true) {
     let pushed = false;
-    for (const listItems of perList) {
-      if (depth < listItems.length) {
+    for (const listEntry of perList) {
+      if (depth < listEntry.items.length) {
         pushed = true;
-        const name = listItems[depth].name;
+        const name = listEntry.items[depth].name;
         if (!seen.has(name)) {
           seen.add(name);
           queue.push(name);
@@ -1801,8 +1999,10 @@ function ensureTaskUser(taskState, partialUser = {}) {
 
 function mergeListPageIntoTaskData(taskState, pageParsed, item, proxyLabel) {
   ensureTaskUser(taskState, {
-    login: item.username,
-    avatarUrl: pageParsed.avatarUrl || "",
+    login: pageParsed.user?.login || item.username,
+    name: pageParsed.user?.name || "",
+    bio: pageParsed.user?.bio || "",
+    avatarUrl: pageParsed.user?.avatarUrl || pageParsed.avatarUrl || "",
   });
 
   const slug = item.listSlug;
@@ -1891,21 +2091,14 @@ export function enqueueDataReposToTask(taskState, nowMs = Date.now()) {
   const totalUnique = countUniqueRepos(taskState.data);
   const readyCount = countReadyTrendRepos(taskState.data);
   const unavailableSet = getCachedUnavailableRepoSet(taskState.data, nowMs);
-  const orderedPending = getPendingTrendRepoNames(taskState.data, { excludeNames: unavailableSet });
-  const orderedPendingSet = new Set(orderedPending);
+  const preferredSlug =
+    taskState.mode === "lists" ? taskState.selectedListSlug || taskState.parsed?.listSlug || "" : "";
+  const orderedPending = getPendingTrendRepoNames(taskState.data, { excludeNames: unavailableSet, preferredSlug });
 
   const prevPending = Array.isArray(taskState.repoQueue.pendingRepos) ? taskState.repoQueue.pendingRepos : [];
-  const nextPending = prevPending.filter((name) => orderedPendingSet.has(name));
-  const nextPendingSet = new Set(nextPending);
-  let addedCount = 0;
-  for (const name of orderedPending) {
-    if (!nextPendingSet.has(name)) {
-      nextPending.push(name);
-      nextPendingSet.add(name);
-      addedCount += 1;
-    }
-  }
-  taskState.repoQueue.pendingRepos = nextPending;
+  const prevPendingSet = new Set(prevPending);
+  const addedCount = orderedPending.filter((name) => !prevPendingSet.has(name)).length;
+  taskState.repoQueue.pendingRepos = orderedPending;
 
   const enqueuedSet = new Set(Array.isArray(taskState.repoQueue.enqueuedRepos) ? taskState.repoQueue.enqueuedRepos : []);
   for (const lst of taskState.data.lists || []) {
@@ -1916,7 +2109,7 @@ export function enqueueDataReposToTask(taskState, nowMs = Date.now()) {
   taskState.repoQueue.enqueuedRepos = Array.from(enqueuedSet);
 
   const sourceDone = taskState.sourceQueue?.status === "done" || taskState.sourceQueue?.status === "not_found";
-  if (nextPending.length === 0) {
+  if (orderedPending.length === 0) {
     taskState.repoQueue.status = sourceDone ? "done" : totalUnique > 0 ? "waiting_source" : "idle";
   } else if (
     taskState.repoQueue.status === "idle" ||
@@ -1930,7 +2123,7 @@ export function enqueueDataReposToTask(taskState, nowMs = Date.now()) {
     addedCount,
     totalUnique,
     readyCount,
-    pendingCount: nextPending.length,
+    pendingCount: orderedPending.length,
     unavailableCount: unavailableSet.size,
   };
 }
@@ -1949,22 +2142,32 @@ export function recomputeTaskEta(taskState, nowMs = Date.now()) {
   let sourceRemainingMs = 0;
   let confidence = "refined";
   const sqItems = Array.isArray(sq.items) ? sq.items : [];
-  if (sq.status !== "done" && sq.status !== "not_found" && sqItems.length > 0) {
-    if (sqItems.some((it) => it.kind === "user_tab") && !taskState.parsed?.listSlug && sq.completedCount === 0) {
+  const sqActive = Array.isArray(sq.activeItems) ? sq.activeItems : [];
+  const sourceQueuedCount = sqItems.length + sqActive.length;
+  if (sq.status !== "done" && sq.status !== "not_found" && sourceQueuedCount > 0) {
+    if (
+      [...sqItems, ...sqActive].some((it) => it.kind === "user_tab") &&
+      !taskState.parsed?.listSlug &&
+      sq.completedCount === 0
+    ) {
       confidence = "initial";
     }
     const readyAtList = sqItems.map((it) => Math.max(0, Number(it.nextRetryAt || 0) - nowMs));
     const minWaitMs = readyAtList.length ? Math.min(...readyAtList) : 0;
     let restWaitMs = 0;
     if (
-      sqItems.some((it) => it.kind === "rest_starred") &&
+      [...sqItems, ...sqActive].some((it) => it.kind === "rest_starred") &&
       quotaRemaining === 0 &&
       typeof resetSec === "number" &&
       resetSec * 1000 > nowMs
     ) {
       restWaitMs = resetSec * 1000 + 2000 - nowMs;
     }
-    sourceRemainingMs = Math.max(minWaitMs, restWaitMs) + sqItems.length * avgStepMs;
+    const waveEstimateMs = Math.max(
+      avgStepMs,
+      Math.ceil((sourceQueuedCount * avgStepMs) / SOURCE_QUEUE_CONCURRENCY)
+    );
+    sourceRemainingMs = Math.max(minWaitMs, restWaitMs) + waveEstimateMs;
   }
 
   const totalUnique = taskState.data ? countUniqueRepos(taskState.data) : 0;
@@ -1985,7 +2188,7 @@ export function recomputeTaskEta(taskState, nowMs = Date.now()) {
       quotaLimit,
       resetSec,
       avgItemMs,
-      concurrency: 1,
+      concurrency: REPO_TREND_CONCURRENCY,
       nowMs,
     });
     repoRemainingMs = Math.max(0, absRepoEta - nowMs);
@@ -2017,6 +2220,8 @@ export function recomputeTaskEta(taskState, nowMs = Date.now()) {
 export function stopSourceProbingKeepCurrentData(taskState, nowMs = Date.now()) {
   if (!taskState?.sourceQueue) return taskState;
   taskState.sourceQueue.items = [];
+  taskState.sourceQueue.activeItems = [];
+  taskState.sourceQueue.stopped = true;
   taskState.sourceQueue.status = "done";
   taskState.sourceQueue.nextRetryAt = 0;
   taskState.partialNotice = "";
@@ -2109,50 +2314,75 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
   enqueueDataReposToTask(taskState);
   persistAndEmit({ dataChanged: Boolean(taskState.data) });
 
-  const runSourceLoop = async () => {
-    const sq = taskState.sourceQueue;
-    while (!signal?.aborted && sq.items.length > 0) {
-      const nowMs = Date.now();
-      let readyIdx = sq.items.findIndex((it) => Number(it.nextRetryAt || 0) <= nowMs);
-      if (readyIdx < 0) {
-        const soonestItem = [...sq.items].sort((a, b) => Number(a.nextRetryAt || 0) - Number(b.nextRetryAt || 0))[0];
-        const waitTargetMs = Number(soonestItem?.nextRetryAt || nowMs + 5000);
-        sq.nextRetryAt = waitTargetMs;
-        sq.status = soonestItem?.waitingRateReset ? "waiting_reset" : "waiting_retry";
-        sq.lastError = soonestItem?.lastError || sq.lastError;
-        persistAndEmit({ dataChanged: false });
-        await sleepAbortable(Math.max(500, waitTargetMs - Date.now()), signal);
-        if (signal?.aborted) break;
-        continue;
+  let avatarFetchPromise = null;
+  const ensureAvatarDataUri = () => {
+    const url = taskState.data?.user?.avatarUrl;
+    if (!url || taskState.data?.user?.avatarDataUri || avatarFetchPromise) return;
+    avatarFetchPromise = fetchAvatarAsDataUri(url, signal)
+      .then((uri) => {
+        if (uri && taskState.data?.user && !signal?.aborted) {
+          taskState.data.user.avatarDataUri = uri;
+          writeTaskState(taskState);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        avatarFetchPromise = null;
+      });
+  };
+
+  const sourceWaiters = new Set();
+  const wakeSourceLoop = () => {
+    for (const wake of [...sourceWaiters]) wake();
+  };
+  const waitSourceSignal = (timeoutMs = null) =>
+    new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
+        sourceWaiters.delete(done);
+        resolve();
+      };
+      if (signal?.aborted) {
+        done();
+        return;
       }
+      if (timeoutMs !== null && timeoutMs >= 0) timer = setTimeout(done, timeoutMs);
+      sourceWaiters.add(done);
+      signal?.addEventListener("abort", done, { once: true });
+    });
 
-      const item = sq.items.splice(readyIdx, 1)[0];
-      sq.status = "running";
-      sq.nextRetryAt = 0;
-      persistAndEmit({ dataChanged: false });
+  const dropPendingFallbackItems = (sq) => {
+    const dropped = sq.items.filter((x) => x.isFallbackProbe || x.isHedge);
+    if (!dropped.length) return;
+    sq.items = sq.items.filter((x) => !x.isFallbackProbe && !x.isHedge);
+    const droppedCounted = dropped.filter((x) => x._counted || !x.isHedge).length;
+    sq.totalPlanned = Math.max(
+      sq.completedCount + (sq.activeItems?.length || 0) + sq.items.length,
+      sq.totalPlanned - droppedCounted
+    );
+  };
 
-      const stepT0 = Date.now();
-      try {
+  const processSourceItem = async (item, sq, stepT0) => {
+    try {
         if (item.kind === "user_tab") {
           const { parsed: tabParsed, proxyLabel } = await fetchUserStarsTabOnce(item.username, "", signal);
           if (signal?.aborted) {
             sq.items.unshift(item);
-            break;
+            return;
           }
+          if (sq.stopped) return;
           ensureTaskUser(taskState, tabParsed.user);
           taskState.sourceLabel = `Public HTML (${proxyLabel})`;
-          if (tabParsed.user.avatarUrl && !tabParsed.user.avatarDataUri) {
-            void fetchAvatarAsDataUri(tabParsed.user.avatarUrl, signal).then((uri) => {
-              if (uri && taskState.data?.user && !signal?.aborted) {
-                taskState.data.user.avatarDataUri = uri;
-                writeTaskState(taskState);
-              }
-            });
-          }
+          ensureAvatarDataUri();
 
           if (tabParsed.listSummaries.length > 0) {
             // Drop temporary REST fallback items if the proxy returned real Star Lists.
-            sq.items = sq.items.filter((x) => !x.isFallbackProbe);
+            dropPendingFallbackItems(sq);
             const expectedHint = tabParsed.listSummaries.reduce((sum, s) => sum + Number(s.expectedCount || 0), 0);
             sq.expectedRepoHint = Math.max(sq.expectedRepoHint || 0, expectedHint);
             const listItems = tabParsed.listSummaries.map((summary) => ({
@@ -2178,16 +2408,22 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
                 tabParsed.user,
                 tabParsed.starredRepos,
                 `Public HTML (${proxyLabel})`,
-                "已从公开 Stars 页解析近期加星仓库，正在排队补全。"
+                ""
               );
+              dropPendingFallbackItems(sq);
             }
-            const hasRestStarred = sq.items.some((x) => x.kind === "rest_starred");
-            if (!hasRestStarred) {
+            const hasFallbackData = (taskState.data?.lists || []).some(
+              (l) => l.isFallbackStarred && (l.repos || []).length > 0
+            );
+            const hasRestStarred =
+              sq.items.some((x) => x.kind === "rest_starred") ||
+              (sq.activeItems || []).some((x) => x.kind === "rest_starred");
+            if (!hasFallbackData && !hasRestStarred) {
               sq.items.push({
                 id: `rest_starred:${tabParsed.user.login}`,
                 kind: "rest_starred",
                 username: tabParsed.user.login,
-                optional: tabParsed.starredRepos.length > 0,
+                optional: false,
                 isFallbackProbe: false,
                 attempts: 0,
                 nextRetryAt: 0,
@@ -2211,17 +2447,11 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
           );
           if (signal?.aborted) {
             sq.items.unshift(item);
-            break;
+            return;
           }
+          if (sq.stopped) return;
           mergeListPageIntoTaskData(taskState, pageParsed, item, proxyLabel);
-          if (taskState.data?.user?.avatarUrl && !taskState.data.user.avatarDataUri) {
-            void fetchAvatarAsDataUri(taskState.data.user.avatarUrl, signal).then((uri) => {
-              if (uri && taskState.data?.user && !signal?.aborted) {
-                taskState.data.user.avatarDataUri = uri;
-                writeTaskState(taskState);
-              }
-            });
-          }
+          ensureAvatarDataUri();
 
           if (pageParsed.nextUrl && item.page < 5) {
             sq.items.unshift({
@@ -2248,18 +2478,12 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
           const profRes = await fetchRestUserProfile(item.username, signal);
           if (signal?.aborted) {
             sq.items.unshift(item);
-            break;
+            return;
           }
+          if (sq.stopped) return;
           if (profRes.ok) {
             ensureTaskUser(taskState, profRes.user);
-            if (profRes.user.avatarUrl && !taskState.data.user.avatarDataUri) {
-              void fetchAvatarAsDataUri(profRes.user.avatarUrl, signal).then((uri) => {
-                if (uri && taskState.data?.user && !signal?.aborted) {
-                  taskState.data.user.avatarDataUri = uri;
-                  writeTaskState(taskState);
-                }
-              });
-            }
+            ensureAvatarDataUri();
           } else if (profRes.notFound && !(taskState.data?.lists || []).length) {
             sq.status = "not_found";
             sq.items = [];
@@ -2275,8 +2499,9 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
           const restRes = await fetchRestStarredRepos(item.username, signal, taskState.data?.user || null);
           if (signal?.aborted) {
             sq.items.unshift(item);
-            break;
+            return;
           }
+          if (sq.stopped) return;
           if (restRes.rate) {
             if (restRes.rate.limit) quotaLimit = restRes.rate.limit;
             if (restRes.rate.remaining !== null) quotaRemaining = restRes.rate.remaining;
@@ -2284,23 +2509,24 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
           }
           if (restRes.ok) {
             if (restRes.starredRepos.length > 0) {
-              const notice = item.isFallbackProbe
-                ? "公共列表代理暂不可用，已先通过 GitHub REST 拉取近期 Stars 并送入趋势队列；原始专题列表仍在队列重试中。"
-                : "";
-              mergeFallbackStarredIntoTaskData(
-                taskState,
-                restRes.user,
-                restRes.starredRepos,
-                "GitHub REST API (Starred Fallback)",
-                notice
-              );
-              if (restRes.user.avatarUrl && !taskState.data.user.avatarDataUri) {
-                void fetchAvatarAsDataUri(restRes.user.avatarUrl, signal).then((uri) => {
-                  if (uri && taskState.data?.user && !signal?.aborted) {
-                    taskState.data.user.avatarDataUri = uri;
-                    writeTaskState(taskState);
-                  }
-                });
+              const hasRealListWork =
+                (taskState.data?.lists || []).some(
+                  (l) => !l.isFallbackStarred && (l.repos || []).length > 0
+                ) ||
+                sq.items.some((x) => x.kind === "list_page") ||
+                (sq.activeItems || []).some((x) => x.kind === "list_page");
+              if (!hasRealListWork) {
+                const notice = item.isFallbackProbe
+                  ? "公共列表代理暂不可用，已先通过 GitHub REST 拉取近期 Stars 并送入趋势队列；原始专题列表仍在队列重试中。"
+                  : "";
+                mergeFallbackStarredIntoTaskData(
+                  taskState,
+                  restRes.user,
+                  restRes.starredRepos,
+                  "GitHub REST API (Starred Fallback)",
+                  notice
+                );
+                ensureAvatarDataUri();
               }
             }
             sq.completedCount += 1;
@@ -2347,17 +2573,19 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
           }
         }
       } catch (err) {
+        if (sq.stopped) return;
         if (signal?.aborted || err?.name === "AbortError") {
           sq.items.unshift(item);
-          break;
+          return;
         }
 
         if (err?.message === "NOT_FOUND") {
           const checkUser = await fetchRestUserProfile(item.username, signal);
           if (signal?.aborted) {
             sq.items.unshift(item);
-            break;
+            return;
           }
+          if (sq.stopped) return;
           if (checkUser.notFound) {
             sq.status = "not_found";
             sq.items = [];
@@ -2367,12 +2595,15 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
             return;
           }
           if (item.kind === "list_page") {
+            const hasRealLists = (taskState.data?.lists || []).some(
+              (l) => !l.isFallbackStarred && (l.repos || []).length > 0
+            );
             if (item.page === 1) {
-              if (!taskState.parsed?.listSlug && sq.items.some((x) => x.kind === "list_page")) {
+              if (!taskState.parsed?.listSlug && (sq.items.some((x) => x.kind === "list_page") || hasRealLists)) {
                 sq.completedCount += 1;
                 taskState.partialNotice = `${taskState.partialNotice ? taskState.partialNotice + " " : ""}清单 ${item.listSlug} 暂不可访问或已私密，已跳过。`;
                 persistAndEmit({ dataChanged: false });
-                continue;
+                return;
               }
               sq.status = "not_found";
               sq.items = [];
@@ -2383,7 +2614,7 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
             }
             sq.completedCount += 1;
             persistAndEmit({ dataChanged: false });
-            continue;
+            return;
           }
         }
 
@@ -2395,38 +2626,113 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
         item.waitingRateReset = false;
         item.lastError = err?.message || "CORS proxy request failed";
         sq.lastError = item.lastError;
+        if (item.kind === "user_tab" && hasFallbackData) {
+          taskState.partialNotice =
+            taskState.partialNotice || "公共列表代理暂不可用，已先通过 GitHub REST 拉取近期 Stars；原始 Star List 仍在后台重试。";
+        }
 
-        // If user_tab proxy failed and we haven't probed REST fallback yet, queue REST probe immediately.
+        // If user_tab proxy failed and no REST fallback is queued/running yet, queue it immediately.
         if (item.kind === "user_tab" && !item.probedFallback && !hasFallbackData) {
-          item.probedFallback = true;
-          sq.items.unshift({
-            id: `rest_starred:${item.username}:fallback`,
-            kind: "rest_starred",
-            username: item.username,
-            optional: false,
-            isFallbackProbe: true,
-            attempts: 0,
-            nextRetryAt: 0,
-            lastError: "",
-          });
-          sq.totalPlanned += 1;
+          const hasRestStarred =
+            sq.items.some((x) => x.kind === "rest_starred") ||
+            (sq.activeItems || []).some((x) => x.kind === "rest_starred");
+          if (!hasRestStarred) {
+            item.probedFallback = true;
+            sq.items.unshift({
+              id: `rest_starred:${item.username}:fallback`,
+              kind: "rest_starred",
+              username: item.username,
+              optional: false,
+              isFallbackProbe: true,
+              attempts: 0,
+              nextRetryAt: 0,
+              lastError: "",
+            });
+            sq.totalPlanned += 1;
+          }
         }
         sq.items.push(item);
         persistAndEmit({ dataChanged: false });
       }
-    }
+  };
 
-    if (!signal?.aborted && sq.items.length === 0 && sq.status !== "not_found") {
-      sq.status = "done";
-      sq.nextRetryAt = 0;
-      const hasLists = (taskState.data?.lists || []).some((l) => (l.repos || []).length > 0);
-      if (!hasLists) {
-        sq.status = "not_found";
-        sq.lastError = `No public Star Lists or starred repositories found for @${taskState.parsed.username}.`;
-      }
-      persistAndEmit({ dataChanged: false });
-      wakeRepoLoop();
+  const markSourceDoneIfIdle = (sq) => {
+    if (signal?.aborted) return;
+    if (sq.status === "not_found" || sq.status === "done") return;
+    if (sq.items.length > 0 || (sq.activeItems || []).length > 0) return;
+    sq.status = "done";
+    sq.nextRetryAt = 0;
+    const hasLists = (taskState.data?.lists || []).some((l) => (l.repos || []).length > 0);
+    if (!hasLists) {
+      sq.status = "not_found";
+      sq.lastError = `No public Star Lists or starred repositories found for @${taskState.parsed.username}.`;
     }
+    persistAndEmit({ dataChanged: false });
+    wakeRepoLoop();
+    wakeSourceLoop();
+  };
+
+  const sourceWorker = async () => {
+    while (!signal?.aborted) {
+      const sq = taskState.sourceQueue;
+      if (sq.stopped || sq.status === "not_found" || sq.status === "done") break;
+      if (!Array.isArray(sq.activeItems)) sq.activeItems = [];
+      const nowMs = Date.now();
+      const readyIdx = sq.items.findIndex((it) => Number(it.nextRetryAt || 0) <= nowMs);
+      if (readyIdx < 0) {
+        const activeCount = sq.activeItems.length;
+        if (sq.items.length === 0 && activeCount === 0) {
+          markSourceDoneIfIdle(sq);
+          break;
+        }
+        let waitMs = null;
+        if (sq.items.length > 0) {
+          const soonest = [...sq.items].sort(
+            (a, b) => Number(a.nextRetryAt || 0) - Number(b.nextRetryAt || 0)
+          )[0];
+          const waitTargetMs = Number(soonest?.nextRetryAt || nowMs);
+          waitMs = Math.min(Math.max(50, waitTargetMs - nowMs), 1000);
+          if (activeCount === 0) {
+            const nextStatus = soonest?.waitingRateReset ? "waiting_reset" : "waiting_retry";
+            const nextError = soonest?.lastError || sq.lastError;
+            if (sq.status !== nextStatus || sq.nextRetryAt !== waitTargetMs || sq.lastError !== nextError) {
+              sq.status = nextStatus;
+              sq.nextRetryAt = waitTargetMs;
+              sq.lastError = nextError;
+              persistAndEmit({ dataChanged: false });
+            }
+          }
+        }
+        await waitSourceSignal(waitMs);
+        continue;
+      }
+
+      const item = sq.items.splice(readyIdx, 1)[0];
+      if (item.isHedge && !item._counted) {
+        item._counted = true;
+        sq.totalPlanned += 1;
+      }
+      sq.activeItems.push(item);
+      sq.status = "running";
+      sq.nextRetryAt = 0;
+      persistAndEmit({ dataChanged: false });
+      wakeSourceLoop();
+
+      const stepT0 = Date.now();
+      try {
+        await processSourceItem(item, sq, stepT0);
+      } finally {
+        sq.activeItems = (sq.activeItems || []).filter((x) => x !== item && x.id !== item.id);
+        wakeSourceLoop();
+        wakeRepoLoop();
+      }
+    }
+  };
+
+  const runSourceLoop = async () => {
+    const workers = [];
+    for (let i = 0; i < SOURCE_QUEUE_CONCURRENCY; i++) workers.push(sourceWorker());
+    await Promise.all(workers);
   };
 
   const runRepoLoop = async () => {
@@ -2434,6 +2740,7 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
     let consecutiveNetErrors = 0;
     let pendingMinWaitSec = 0;
     let checkedInitialRate = false;
+    const inFlight = new Map();
 
     const waitForQuotaReset = async () => {
       while (!signal?.aborted) {
@@ -2485,6 +2792,13 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
       return false;
     };
 
+    const launchTrendFetch = (fullName) => {
+      const t0 = Date.now();
+      const promise = fetchRepoStarHistory(fullName, "", signal).then((res) => ({ fullName, res, t0 }));
+      inFlight.set(fullName, promise);
+      return promise;
+    };
+
     while (!signal?.aborted) {
       enqueueDataReposToTask(taskState);
       if (rq.pendingRepos.length === 0) {
@@ -2502,7 +2816,11 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
       }
 
       // Let urgent source REST items use the last 1-2 requests before Queue 2 consumes them.
-      const sourceNeedsRestSoon = taskState.sourceQueue.items.some(
+      const sourceRestItems = [
+        ...taskState.sourceQueue.items,
+        ...(taskState.sourceQueue.activeItems || []),
+      ];
+      const sourceNeedsRestSoon = sourceRestItems.some(
         (it) => it.kind === "rest_starred" && Number(it.nextRetryAt || 0) <= Date.now()
       );
       if (sourceNeedsRestSoon && quotaRemaining !== null && quotaRemaining <= 2) {
@@ -2522,22 +2840,36 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
         }
       }
 
-      if (quotaRemaining !== null && quotaRemaining <= 0) {
-        const ok = await waitForQuotaReset();
-        if (!ok) break;
+      let launchedCount = 0;
+      if (quotaRemaining === null || quotaRemaining > 0) {
+        while (inFlight.size < REPO_TREND_CONCURRENCY) {
+          if (quotaRemaining !== null && quotaRemaining <= inFlight.size) break;
+          const nextRepo = rq.pendingRepos.find((name) => !inFlight.has(name));
+          if (!nextRepo) break;
+          launchTrendFetch(nextRepo);
+          launchedCount += 1;
+          rq.status = "running";
+          rq.currentRepo = nextRepo;
+          rq.nextRetryAt = 0;
+        }
+      }
+      if (launchedCount > 0) {
+        persistAndEmit({ dataChanged: false });
       }
 
-      const fullName = rq.pendingRepos[0];
-      if (!fullName) continue;
+      if (inFlight.size === 0) {
+        if (quotaRemaining !== null && quotaRemaining <= 0) {
+          const ok = await waitForQuotaReset();
+          if (!ok) break;
+          continue;
+        }
+        await sleepAbortable(200, signal);
+        continue;
+      }
 
-      rq.status = "running";
-      rq.currentRepo = fullName;
-      rq.nextRetryAt = 0;
-      persistAndEmit({ dataChanged: false });
-
-      const t0 = Date.now();
-      const res = await fetchRepoStarHistory(fullName, "", signal);
-      if (res.aborted || signal?.aborted) break;
+      const { fullName, res, t0 } = await Promise.race(inFlight.values());
+      inFlight.delete(fullName);
+      if (signal?.aborted || res.aborted) break;
 
       if (res.limit) quotaLimit = res.limit;
       if (res.remaining !== null && Number.isFinite(res.remaining)) {
@@ -2551,6 +2883,8 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
         quotaRemaining = 0;
         if (res.minWaitSec) pendingMinWaitSec = Math.max(pendingMinWaitSec, res.minWaitSec);
         writePersistedRateLimit({ limit: quotaLimit, remaining: 0, reset: resetSec, avgItemMs });
+        rq.lastError = "GitHub REST rate limit reached; waiting for quota reset.";
+        persistAndEmit({ dataChanged: false });
         continue;
       }
 
@@ -2566,7 +2900,7 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
       }
 
       consecutiveNetErrors = 0;
-      rq.pendingRepos.shift();
+      rq.pendingRepos = rq.pendingRepos.filter((name) => name !== fullName);
       const elapsed = Math.max(80, Date.now() - t0);
       avgItemMs = avgItemMs * 0.7 + elapsed * 0.3;
       rq.avgItemMs = Math.round(avgItemMs);
@@ -2584,6 +2918,7 @@ export async function runDualQueueTask(taskState, { signal, onUpdate } = {}) {
       }
 
       rq.lastError = "";
+      if (inFlight.size === 0) rq.currentRepo = "";
       persistAndEmit({ dataChanged: true });
     }
   };
