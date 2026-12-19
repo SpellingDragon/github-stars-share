@@ -8,6 +8,7 @@ export const URL_CACHE_KEY = "gh_stars_share_url_cache_v1";
 export const TASK_STATE_CACHE_KEY = "gh_stars_share_task_state_v1";
 export const TREND_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const URL_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const DIRECT_CACHE_REUSE_TTL_MS = 24 * 60 * 60 * 1000;
 const TREND_UNAVAILABLE_TTL_MS = 30 * 60 * 1000;
 const TREND_CACHE_MAX_ENTRIES = 2000;
 const TREND_UNAVAILABLE_MAX_ENTRIES = 500;
@@ -2091,6 +2092,8 @@ function findCachedListTasksBySlug(username, nowMs = Date.now()) {
   const prefix = `list:${String(username || "").toLowerCase()}/`;
   for (const [key, task] of Object.entries(readTaskStateMap(nowMs))) {
     if (!key.startsWith(prefix)) continue;
+    const pulledAt = Number(task.fetchedAt || task.updatedAt || 0);
+    if (!pulledAt || nowMs - pulledAt > DIRECT_CACHE_REUSE_TTL_MS) continue;
     for (const lst of task.data?.lists || []) {
       if (!lst || lst.isFallbackStarred || !lst.slug || !(lst.repos || []).length) continue;
       const slugKey = lst.slug.toLowerCase();
